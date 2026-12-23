@@ -1,0 +1,66 @@
+{
+  "name": "paperdesk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run build:frontend && npm run build:backend",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "test:build": "node --test scripts/build-sw.test.mjs scripts/build-vercel.test.mjs",
+    "test:integration": "node scripts/local-e2e.mjs",
+    "check": "npm run typecheck && npm test && npm run test:build && npm run build",
+    "setup:local": "node scripts/local-setup.mjs",
+    "start": "node scripts/local-server.mjs",
+    "build:frontend": "vite build && node scripts/build-sw.mjs",
+    "build:backend": "vite build --ssr server/index.ts --outDir .server",
+    "build:vercel": "npm run build:frontend && node scripts/build-vercel.mjs",
+    "start:backend": "node scripts/backend-server.mjs",
+    "test:hosted": "node scripts/hosted-e2e.mjs",
+    "setup:hosted": "node scripts/hosted-setup.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/lora": "^5.3.1",
+    "@fontsource/spectral": "^5.3.1",
+    "@mozilla/readability": "0.6.0",
+    "@tiptap/core": "3.33.0",
+    "@tiptap/extension-highlight": "3.33.0",
+    "@tiptap/extension-list": "3.33.0",
+    "@tiptap/extension-table": "3.33.0",
+    "@tiptap/extensions": "3.33.0",
+    "@tiptap/pm": "3.33.0",
+    "@tiptap/react": "3.33.0",
+    "@tiptap/starter-kit": "3.33.0",
+    "defuddle": "0.19.6",
+    "dexie": "^4.4.7",
+    "dompurify": "^3.4.17",
+    "pdfjs-dist": "^6.5.438",
+    "postgres": "^4.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "undici": "8.12.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6.3.0",
+    "fake-indexeddb": "^6",
+    "jsdom": "^31.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.7",
+    "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "linkedom": {
+      "htmlparser2": "12.0.0"
+    }
+  }
+}

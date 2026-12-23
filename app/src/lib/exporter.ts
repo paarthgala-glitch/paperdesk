@@ -1,0 +1,341 @@
+// Backups and moving data in: a JSON backup of everything, a Markdown file of every highlight and note,
+// importing a backup (merge, newer wins), and importing the prototype's export (library.html's
+// "Export for the new app" button).
+import type { Doc, Folder, Highlight, Note, Position, Settings } from "./types";
+import { db, type Revision } from "./db";
+import { buildTree, pathLabel } from "./folders";
+import { DEFAULT_SETTINGS, getSettings, mergeRows, mergeSettings, safeColor } from "./repo";
+import { docToMarkdown } from "./notesMarkdown";
+
+export interface Backup {
+  app: "paperdesk" | "reader";
+  version: 1;
+  exportedAt: number;
+  docs: Doc[];
+  /** Added with folders; older backups don't have it. */
+  folders?: Folder[];
+  highlights: Highlight[];
+  /** Added with the Notes tab; older backups don't have it. */
+  notes?: Note[];
+  positions: Position[];
+  settings: Settings;
+  revisions?: Revision[];
+  integrity?: { algorithm: "SHA-256"; checksum: string };
+}
+
+async function checksum(value: unknown): Promise<string> {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))))].map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Library content, complete Trash rows and local history as a consistent JSON file.
+ * Credentials and raw voice recordings are excluded.
+ */
+export async function exportAll(): Promise<Blob> {
+  const d = db();
+  const [docs, highlights, positions, rawSettings, folders, notes, revisions] = await d.transaction("r", [d.docs, d.highlights, d.positions, d.settings, d.folders, d.notes, d.revisions], () => Promise.all([d.docs.toArray(), d.highlights.toArray(), d.positions.toArray(), d.settings.get("me"), d.folders.toArray(), d.notes.toArray(), d.revisions.toArray()]));
+  const settings = mergeSettings(DEFAULT_SETTINGS, rawSettings);
+  const backup: Backup = {
+    app: "paperdesk",
+    version: 1,
+    exportedAt: Date.now(),
+    docs: docs.sort((a, b) => Number(a.deleted) - Number(b.deleted) || b.addedAt - a.addedAt),
+    folders,
+    highlights,
+    notes: notes.sort((a, b) => b.updatedAt - a.updatedAt),
+    positions,
+    settings,
+    revisions,
+  };
+  backup.integrity = { algorithm: "SHA-256", checksum: await checksum(backup) };
+  return new Blob([JSON.stringify(backup)], { type: "application/json" });
+}
+
+const quoteLines = (s: string) => s.trim().split(/\r?\n/).map((l) => `> ${l}`).join("\n");
+
+/** Every highlight and its note, grouped by article (the most recently highlighted first), then the notes written in the Notes tab. */
+export async function exportNotesMarkdown(): Promise<Blob> {
+  const d = db();
+  const [docs, highlights, folders, allNotes] = await Promise.all([d.docs.toArray(), d.highlights.toArray(), d.folders.toArray(), d.notes.toArray()]);
+  const tree = buildTree(folders);
+  const byId = new Map(docs.map((x) => [x.id, x]));
+  const groups = new Map<string, Highlight[]>();
+  for (const h of highlights) if (!h.deleted) groups.set(h.docId, [...(groups.get(h.docId) || []), h]);
+  const order = [...groups.entries()].sort((a, b) => Math.max(...b[1].map((h) => h.created)) - Math.max(...a[1].map((h) => h.created)));
+  const out = ["# Highlights and notes", "", `Exported from Paperdesk on ${new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}.`, ""];
+  for (const [docId, hs] of order) {
+    const doc = byId.get(docId);
+    out.push(`## ${doc?.title?.trim() || "Untitled"}${doc?.deleted ? " (removed from the library)" : ""}`, "");
+    const meta = [doc?.author, doc?.siteName, doc?.url ? `<${doc.url}>` : ""].filter(Boolean).join(" · ");
+    if (meta) out.push(meta, "");
+    const where = doc?.folderId ? pathLabel(tree, doc.folderId) : "";
+    if (where) out.push(`Folder: ${where}`, "");
+    for (const h of hs.sort((a, b) => a.start - b.start)) {
+      if (h.section) out.push(`*${h.section}*`, "");
+      out.push(quoteLines(h.text || ""), "");
+      if (h.note.trim()) out.push(`**Note:** ${h.note.trim()}`, "");
+    }
+  }
+  if (!order.length) out.push("No highlights yet.", "");
+  const notes = allNotes.filter((x) => !x.deleted).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+  if (notes.length) {
+    out.push("---", "", "# Notes", "");
+    for (const x of notes) {
+      const edited = new Date(x.updatedAt).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      // The note's own headings sit under its title.
+      const body = docToMarkdown(x.doc, { shiftHeadings: 2 }).trim();
+      out.push(`## ${x.title.trim() || "Untitled note"}`, "", `*Edited ${edited}*`, "", body, "");
+    }
+  }
+  return new Blob([out.join("\n")], { type: "text/markdown;charset=utf-8" });
+}
+
+async function readJSON(file: Blob): Promise<any> {
+  if (file.size > 512 * 1024 * 1024) throw new Error("That backup is too large to open here (over 512 MB). The existing library has not been changed.");
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    throw new Error("Couldn't read that file.");
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("That file isn't a Paperdesk backup (it isn't JSON).");
+  }
+}
+const arr = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+
+/** What an import tells the caller beyond the counts: set when no safety snapshot could be taken. */
+export interface ImportResult { docs: number; highlights: number; notes: number; warning?: string }
+
+/** A timestamp in the future would beat every real edit forever, so it becomes `now`. Rows without a number are left for the normalisers. */
+const clampTimes = <T,>(rows: T[], now: number, key = "updatedAt"): T[] =>
+  rows.map((r: any) => (r && typeof r === "object" && typeof r[key] === "number" && r[key] > now ? { ...r, [key]: now } : r));
+
+const MAX_REVISIONS_PER_ITEM = 25;
+/** At most 25 (the newest) imported revisions per item, like keepRevision keeps. */
+function trimRevisions(revisions: any[]): any[] {
+  const by = new Map<string, any[]>();
+  for (const r of revisions) { const k = `${r.table}:${r.rowId}`; by.set(k, [...(by.get(k) || []), r]); }
+  return [...by.values()].flatMap((list) => list.sort((a, b) => b.savedAt - a.savedAt).slice(0, MAX_REVISIONS_PER_ITEM));
+}
+
+/** Throws a readable error unless `data` is a complete, undamaged Paperdesk backup. */
+export async function checkBackup(data: any): Promise<void> {
+  // Validate the original payload unchanged so pre-rename checksums still match.
+  if ((data?.app !== "paperdesk" && data?.app !== "reader") || typeof data.version !== "number") throw new Error("That file isn't a Paperdesk backup.");
+  if (data.version > 1) throw new Error("That backup is from a newer version of Paperdesk. Update the app, then try again.");
+  if (data.version !== 1) throw new Error("That backup version isn't supported.");
+  if (data.integrity !== undefined) {
+    const { integrity, ...content } = data;
+    if (!integrity || typeof integrity !== "object" || Array.isArray(integrity)) throw new Error("The backup's integrity section is not valid, so it can't be checked. The existing library has not been changed.");
+    if (integrity.algorithm !== "SHA-256" || integrity.checksum !== await checksum(content)) throw new Error("The backup failed its integrity check. It may be damaged; the existing library has not been changed.");
+  }
+  for (const table of ["docs", "highlights", "positions", "folders", "notes"]) {
+    if (data[table] === undefined && (table === "folders" || table === "notes")) continue;
+    if (!Array.isArray(data[table]) || data[table].some((r: any) => !r || typeof r !== "object" || typeof r[table === "positions" ? "docId" : "id"] !== "string" || !r[table === "positions" ? "docId" : "id"])) throw new Error(`The backup contains invalid ${table}. The existing library has not been changed.`);
+  }
+}
+
+/** Merges a Paperdesk backup into the current library: a row is taken when it is new or newer. */
+export async function importAll(file: File): Promise<ImportResult> {
+  const data = await readJSON(file);
+  if (data?.app === "reader-prototype") return importPrototype(file);
+  await checkBackup(data);
+  // A library too large to snapshot (or a snapshot that fails) must not block the import: carry on and say so.
+  const { safetySnapshot } = await import("./recovery");
+  const snap = await safetySnapshot();
+  const now = Date.now();
+  const revisions = trimRevisions(clampTimes(arr(data.revisions).filter((r) => r && typeof r.id === "string" && typeof r.rowId === "string" && ["docs", "folders", "notes", "highlights", "positions", "settings"].includes(r.table) && Number.isFinite(r.savedAt) && r.row && typeof r.row === "object"), now, "savedAt"));
+  const settings = data.settings && typeof data.settings === "object" ? clampTimes([data.settings], now)[0] : null;
+  const merged = await mergeRows({ docs: clampTimes(arr(data.docs), now), folders: clampTimes(arr(data.folders), now), highlights: clampTimes(arr(data.highlights), now), notes: clampTimes(arr(data.notes), now), positions: clampTimes(arr(data.positions), now), settings, revisions });
+  return snap.warning ? { ...merged, warning: snap.warning } : merged;
+}
+
+// ── The prototype's export ────────────────────────────────────────────
+/** Plain text of article HTML, one paragraph per block, blank lines between (DOMParser in the browser; a simple fallback elsewhere). */
+export function htmlToText(html: string): string {
+  if (!html) return "";
+  const blocky = html.replace(/<\/(p|h[1-6]|li|blockquote|figcaption|pre|tr|div|section|article|table|ul|ol|figure)\s*>|<br\s*\/?>/gi, (m) => m + "\n\n");
+  let text: string;
+  if (typeof DOMParser !== "undefined") {
+    const body = new DOMParser().parseFromString(blocky, "text/html").body;
+    body.querySelectorAll("script, style, template").forEach((e) => e.remove());
+    text = body.textContent || "";
+  } else {
+    const ents: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+    text = blocky
+      .replace(/<(script|style|template)[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e: string) =>
+        e[0] === "#" ? String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : ents[e.toLowerCase()] ?? m,
+      );
+  }
+  return text.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n\n");
+}
+
+const PREFIX = "reader-proto:";
+const asObj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : {});
+const n = (v: unknown, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const s = (v: unknown, d = "") => (typeof v === "string" ? v : d);
+
+/** The prototype's settings keys as one Settings (null when it saved none). */
+export function prototypeSettings(get: (key: string) => unknown, at: number): Settings | null {
+  const SHARED = ["mode", "size", "leading", "width", "justify"];
+  const shared = asObj(get(PREFIX + "settings"));
+  const legacy = asObj(get(PREFIX + "app:settings")); // before the shared key existed
+  const view = (v: string) => asObj(get(`${PREFIX}settings:${v}`));
+  const pocket = view("pocket"), studio = view("studio"), app = view("app");
+  const colors = get(PREFIX + "hl-colors");
+  const any = [shared, legacy, pocket, studio, app].some((o) => Object.keys(o).length) || Array.isArray(colors);
+  if (!any) return null;
+  const sh: Record<string, unknown> = {};
+  for (const k of SHARED) sh[k] = k in shared ? shared[k] : legacy[k];
+  return mergeSettings(DEFAULT_SETTINGS, {
+    ...sh,
+    tones: { pocket: asObj(pocket.tones), studio: asObj(studio.tones), app: asObj(app.tones) },
+    font: { pocket: pocket.font, studio: studio.font },
+    dim: typeof pocket.dim === "number" ? pocket.dim : studio.dim,
+    colors: Array.isArray(colors) ? colors : undefined,
+    updatedAt: at,
+  });
+}
+
+export interface PrototypeImportOptions {
+  /** Makes a doc's duplicate-check key from its link (defaults to extract's sourceKeyForUrl). */
+  sourceKeyForUrl?: (url: string) => string;
+}
+
+/**
+ * Imports the prototype's export: its IndexedDB docs (ids kept, so highlights match) and its
+ * localStorage (highlights, place, progress, finished, last opened, settings, highlight colours).
+ * Highlights of items removed in the prototype come in under a removed item, so they come back if the
+ * same link or PDF is added again (and show in the notes export). Merges like importAll.
+ */
+export async function importPrototype(file: File, opts: PrototypeImportOptions = {}): Promise<ImportResult> {
+  const data = await readJSON(file);
+  if (data?.app !== "reader-prototype") throw new Error("That file isn't an export from the original prototype.");
+  const at = Math.min(n(data.exportedAt, Date.now()), Date.now()); // never in the future
+  const local = asObj(data.local);
+  const get = (key: string): unknown => {
+    const raw = local[key];
+    if (typeof raw !== "string") return undefined;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  };
+  let keyFor = opts.sourceKeyForUrl;
+  if (!keyFor) {
+    try {
+      keyFor = (await import("./extract/index")).sourceKeyForUrl;
+    } catch {
+      keyFor = undefined; // keep the prototype's own keys
+    }
+  }
+  const urlKey = (url: string, fallback: string) => {
+    if (!url || !keyFor) return fallback;
+    try {
+      return keyFor(url) || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const docs: Doc[] = [];
+  const seen = new Set<string>();
+  for (const p of arr(data.docs)) {
+    const id = p && (typeof p.id === "string" || typeof p.id === "number") ? String(p.id) : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const url = s(p.url);
+    const html = s(p.html);
+    const proto = s(p.sourceKey);
+    const progress = n(get(`${PREFIX}${id}:progress`));
+    const goal = get(`${PREFIX}${id}:goal`);
+    docs.push({
+      ...(typeof goal === "string" && goal ? { goal } : {}),
+      id,
+      kind: ["article", "pdf", "book", "web-summary"].includes(p.kind) ? p.kind : "article",
+      title: s(p.title) || "Untitled",
+      author: s(p.author),
+      siteName: s(p.source),
+      url,
+      sourceKey: proto.startsWith("pdf:") ? proto : url ? urlKey(url, proto) : proto,
+      html,
+      text: htmlToText(html),
+      words: n(p.words),
+      leadImage: s(p.image),
+      published: "",
+      summary: s(p.summary),
+      genre: s(p.genre),
+      tags: arr(p.tags).filter((t) => typeof t === "string"),
+      userSet: asObj(p.userSet),
+      previewOnly: false,
+      folderId: "",
+      extractor: "prototype",
+      addedAt: n(p.added, at),
+      openedAt: n(get(`${PREFIX}${id}:opened`)),
+      progress: Math.max(0, Math.min(1, progress)),
+      done: get(`${PREFIX}${id}:done`) === true,
+      updatedAt: at,
+      deleted: false,
+    });
+  }
+
+  // Removed in the prototype: sourceKey → id (library.js "reader-proto:removed-sources").
+  const removed = new Map<string, string>();
+  for (const [key, id] of Object.entries(asObj(get(PREFIX + "removed-sources")))) if (typeof id === "string") removed.set(id, key);
+
+  const highlights: Highlight[] = [];
+  const positions: Position[] = [];
+  for (const key of Object.keys(local)) {
+    const m = key.startsWith(PREFIX) && key.match(/^reader-proto:(.+):hl$/);
+    if (!m) continue;
+    const docId = m[1];
+    const list = arr(get(key)).filter((h) => h && typeof h === "object" && typeof h.text === "string");
+    if (!list.length) continue;
+    if (!seen.has(docId)) {
+      // A removed item: keep a removed placeholder so its highlights have a home.
+      const k = removed.get(docId) || "";
+      seen.add(docId);
+      docs.push({
+        id: docId, kind: k.startsWith("pdf:") ? "pdf" : "article", title: "", author: "", siteName: "", url: "",
+        sourceKey: k.startsWith("url:") ? urlKey("https://" + k.slice(4), k) : k,
+        html: "", text: "", words: 0, leadImage: "", published: "", summary: "", genre: "", tags: [], userSet: {},
+        previewOnly: false, folderId: "", extractor: "prototype", addedAt: at, openedAt: 0, progress: 0, done: false, updatedAt: at, deleted: true,
+      });
+    }
+    for (const h of list) {
+      const start = n(h.start), end = n(h.end, start + h.text.length);
+      const row: Highlight = {
+        id: s(h.id) || `${docId}-${start}-${end}`,
+        docId,
+        color: safeColor(h.color),
+        note: s(h.note),
+        start,
+        end,
+        text: h.text,
+        prefix: s(h.prefix),
+        suffix: s(h.suffix),
+        created: n(h.created, at),
+        updatedAt: at,
+        deleted: false,
+      };
+      if (typeof h.section === "string" && h.section) row.section = h.section;
+      highlights.push(row);
+    }
+  }
+  for (const id of seen) {
+    const a = asObj(get(`${PREFIX}${id}:anchor`));
+    if (typeof a.o === "number" && Number.isFinite(a.o)) positions.push({ docId: id, offset: Math.max(0, Math.round(a.o)), snippet: s(a.x), updatedAt: Math.min(n(a.t, at), Date.now()) });
+  }
+
+  // The same safety snapshot as importAll, and the same rule: it can't block the import.
+  const { safetySnapshot } = await import("./recovery");
+  const snap = await safetySnapshot();
+  const merged = await mergeRows({ docs, highlights, positions, settings: prototypeSettings(get, at) });
+  return snap.warning ? { ...merged, warning: snap.warning } : merged;
+}

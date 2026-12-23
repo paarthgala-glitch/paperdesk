@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <path fill="#742904" d="M0 0h400v500H0z"/>
+  <g text-anchor="middle" font-family="Georgia,serif" fill="#ffe3bc">
+    <text x="200" y="52" letter-spacing="4" font-size="14">PAPERDESK EDITIONS</text>
+    <text x="200" y="118" font-size="52">A SMALL</text><text x="200" y="172" font-size="52">GARDEN</text>
+  </g>
+  <path fill="#ffb155" d="M78 472V326a122 122 0 0 1 244 0v146z"/>
+  <circle cx="147" cy="326" r="38" fill="#fff1c8"/>
+  <g id="sprig" fill="#273c27">
+    <path d="M181 472Q178 344 239 279Q185 341 192 472M196 386Q264 373 279 312Q217 321 196 386M192 402Q186 362 141 350Q140 383 192 402M191 449Q249 414 310 422Q264 468 191 449M182 463Q173 392 91 404Q109 454 182 463"/>
+    <path fill="#d42a14" d="M236 298q-80-23-38-60q21-10 29 7q-8-48 35-33q19 8 1 39q44-27 48 13q2 34-75 34"/>
+    <circle fill="#692510" cx="243" cy="277" r="14"/>
+  </g>
+  <use href="#sprig" transform="translate(231 215) scale(-.54 .54)"/>
+</svg>

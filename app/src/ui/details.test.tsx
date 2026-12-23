@@ -1,0 +1,145 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("./deps", async () => (await import("./test-utils")).makeDeps());
+import { act } from "react";
+import * as deps from "./deps";
+import { coverFromFile, coverSize } from "../lib/cover-image";
+import type { Doc } from "../lib/types";
+import { Details, publishedLabel } from "./Details";
+import { parseHash } from "./router";
+import { byText, cleanup, click, makeDoc, makeFolder, makeNote, render, submit, type } from "./test-utils";
+
+const doc = makeDoc({
+  id: "a", title: "Moon notes", author: "Ann Writer", genre: "Science", folderId: "p", tags: ["space"], summary: "About the moon.",
+  words: 2300, progress: 0.5, published: "2025-03-14", openedAt: 5,
+});
+const mark = (over: object) => ({ id: "h1", docId: "a", color: "yellow", note: "", start: 9, end: 12, text: "far", prefix: "", suffix: "", created: 1, updatedAt: 1, deleted: false, ...over });
+
+async function show(hash = "#/item/a", d: Doc | null = doc) {
+  vi.mocked(deps.getDoc).mockResolvedValue(d ?? undefined);
+  return render(<Details route={parseHash(hash)} />);
+}
+const field = (el: HTMLElement, id: string) => el.querySelector<HTMLInputElement>(`#${id}`)!;
+async function choose(el: Element, value: string) {
+  (el as HTMLSelectElement).value = value;
+  await act(async () => { el.dispatchEvent(new Event("change", { bubbles: true })); });
+}
+
+beforeEach(() => {
+  location.hash = "";
+  vi.mocked(deps.listFolders).mockResolvedValue([makeFolder({ id: "p", name: "Psychology" }), makeFolder({ id: "e", name: "Education" })]);
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetAllMocks(); });
+
+describe("an item's page", () => {
+  it("shows its facts, its highlights in reading order, its notepad and related items", async () => {
+    vi.mocked(deps.allHighlights).mockResolvedValue([
+      mark({}), mark({ id: "h2", start: 1, text: "moon", note: "mine" }), mark({ id: "h3", deleted: true, text: "removed" }), mark({ id: "h4", docId: "b", text: "elsewhere" }),
+    ] as never);
+    vi.mocked(deps.listNotes).mockResolvedValue([makeNote({ id: "n1", docId: "a", text: "Look this up" })]);
+    vi.mocked(deps.listDocs).mockResolvedValue([doc, makeDoc({ id: "b", title: "Tides", genre: "Science" }), makeDoc({ id: "c", title: "Empires", genre: "History" })]);
+    const el = await show();
+    expect(el.querySelector("h1")!.textContent).toBe("Moon notes");
+    expect(el.querySelector(".d-facts")!.textContent).toContain("Psychology");
+    expect(el.querySelector(".d-stats")!.textContent).toContain("Highlights2");
+    const rows = [...el.querySelectorAll(".d-marks tbody tr")];
+    expect(rows.map((r) => r.querySelector("a")!.textContent)).toEqual(["moon", "far"]);
+    expect(rows[0].textContent).toContain("mine");
+    expect(rows[0].querySelector("a")!.getAttribute("href")).toBe("#/read/a?h=h2");
+    expect(el.querySelector(".d-note")!.textContent).toBe("Look this up");
+    expect([...el.querySelectorAll(".d-related li b")].map((b) => b.textContent)).toEqual(["Tides"]);
+    expect(byText(el, ".d-actions a", "Continue reading")!.getAttribute("href")).toBe("#/read/a");
+  });
+
+  it("goes back to the folder it was opened from", async () => {
+    const el = await show("#/item/a?folder=p");
+    expect(el.querySelector(".d-back")!.getAttribute("href")).toBe("#/?folder=p");
+    expect(byText(el, ".tabs a", "Edit")!.getAttribute("href")).toContain("folder=p");
+  });
+
+  it("marks as finished, and starts over when that is undone at the end", async () => {
+    const el = await show();
+    await click(byText(el, "button", "Mark as finished"));
+    expect(deps.updateDoc).toHaveBeenCalledWith("a", { done: true });
+    cleanup();
+    const end = await show("#/item/a", { ...doc, done: true, progress: 1 });
+    await click(byText(end, "button", "Mark as not finished"));
+    expect(deps.updateDoc).toHaveBeenLastCalledWith("a", { done: false, progress: 0 });
+  });
+
+  it("only links to a web address", async () => {
+    const el = await show("#/item/a", { ...doc, url: "javascript:alert(1)" });
+    expect(el.innerHTML).not.toContain("javascript:");
+  });
+
+  it("says so when the item is gone", async () => {
+    const el = await show("#/item/zz", null);
+    expect(el.textContent).toContain("isn’t in your library");
+  });
+});
+
+describe("the Edit tab", () => {
+  it("saves only what changed, as the person's own choice, and moves the item", async () => {
+    const el = await show("#/item/a?tab=edit");
+    await type(field(el, "e-title"), "  Moon diary ");
+    await type(field(el, "e-tags"), "space, #tides, space, ");
+    await choose(field(el, "e-folder"), "e");
+    await submit(el.querySelector("form"));
+    expect(deps.updateDoc).toHaveBeenCalledWith("a", { title: "Moon diary", tags: ["space", "tides"], userSet: { title: true, tags: true } });
+    expect(deps.moveDocs).toHaveBeenCalledWith(["a"], "e");
+    expect(location.hash).toBe("#/item/a");
+  });
+
+  it("writes nothing when nothing changed", async () => {
+    const el = await show("#/item/a?tab=edit");
+    await submit(el.querySelector("form"));
+    expect(deps.updateDoc).not.toHaveBeenCalled();
+    expect(deps.moveDocs).not.toHaveBeenCalled();
+  });
+
+  it("needs a title, and keeps the form when saving fails", async () => {
+    const el = await show("#/item/a?tab=edit");
+    await type(field(el, "e-title"), " ");
+    await submit(el.querySelector("form"));
+    expect(el.querySelector('[role="alert"]')!.textContent).toBe("Give it a title.");
+    expect(deps.updateDoc).not.toHaveBeenCalled();
+    vi.mocked(deps.updateDoc).mockRejectedValueOnce(new Error("nope"));
+    await type(field(el, "e-title"), "Kept");
+    await submit(el.querySelector("form"));
+    expect(el.querySelector('[role="alert"]')!.textContent).toContain("Couldn’t save.");
+    expect(field(el, "e-title").value).toBe("Kept");
+    expect(byText(el, 'button[type="submit"]', "Save changes")!.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("asks before removing", async () => {
+    const ask = vi.fn(() => false);
+    vi.stubGlobal("confirm", ask);
+    const el = await show("#/item/a?tab=edit&folder=p");
+    await click(byText(el, "button", "Remove from library"));
+    expect(deps.removeDoc).not.toHaveBeenCalled();
+    ask.mockReturnValue(true);
+    await click(byText(el, "button", "Remove from library"));
+    expect(deps.removeDoc).toHaveBeenCalledWith("a");
+    expect(location.hash).toBe("#/?folder=p");
+  });
+});
+
+describe("small parts", () => {
+  it("tidies a full date and leaves the rest alone", () => {
+    expect(publishedLabel("2025-03-14T09:00:00Z")).toMatch(/14/);
+    expect(publishedLabel("2025-03-14T09:00:00Z")).toMatch(/2025/);
+    expect(publishedLabel(" 1928 ")).toBe("1928");
+    expect(publishedLabel("Spring 1999")).toBe("Spring 1999");
+    expect(publishedLabel("")).toBe("");
+  });
+
+  it("shrinks a cover to 720px and never enlarges it", () => {
+    expect(coverSize(1440, 2880)).toEqual({ width: 360, height: 720 });
+    expect(coverSize(300, 200)).toEqual({ width: 300, height: 200 });
+    expect(coverSize(10000, 1)).toEqual({ width: 720, height: 1 });
+  });
+
+  it("refuses files that aren't pictures", async () => {
+    await expect(coverFromFile(new File(["<svg/>"], "x.svg", { type: "image/svg+xml" }))).rejects.toThrow("JPEG, PNG or WebP");
+  });
+});

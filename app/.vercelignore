@@ -1,0 +1,11 @@
+.env
+.env.*
+.dev.vars
+.reader-data
+.server
+.railway
+.wrangler
+node_modules
+*.tsbuildinfo
+**/*.test.*
+**/fixtures

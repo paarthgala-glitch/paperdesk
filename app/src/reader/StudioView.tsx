@@ -1,0 +1,341 @@
+// Studio: the desktop reading view (prototypes/c-studio.html): rail, strip with listen controls,
+// article header, reading goal, minimap, contents drawer and a research panel that docks from 1024px.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Highlight, Settings } from "../lib/types";
+import { short, type NarrationState } from "./kit";
+import { Icon, docGoal, kindLabel, layoutOf, searchWeb, useEngine, useProgress, type ViewProps } from "./shared";
+import { usePanel } from "./panel";
+import { HighlightPicker, ToneCards } from "../ui/ColourChoices";
+import { LayoutSheet } from "./LayoutSheet";
+import { ReaderMenu } from "./ReaderMenu";
+import { editLayout } from "./layouts";
+import { MODE_HINTS, VIEW_FONTS, VIEW_TONES, SIZE_MAX, SIZE_MIN, clampSize, fontFor, resolveMode, themeFor } from "./appearance";
+import "./studio.css";
+
+
+const MODES: [Settings["mode"], string][] = [["light", "Light"], ["dark", "Dark"], ["eyesafe", "Eye safe"], ["auto", "Auto"]];
+const LEADING: [Settings["leading"], string][] = [["tight", "Tight"], ["normal", "Normal"], ["loose", "Loose"]];
+const WIDTH: [Settings["width"], string][] = [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"]];
+const LOOKS: [Settings["look"], string][] = [["auto", "Auto"], ["pocket", "Pocket"], ["studio", "Studio"]];
+const FONT_FAMILY: Record<string, string> = { spectral: "Spectral", literata: "Literata", fraunces: "Fraunces", sans: "Inter" };
+
+interface MapState { secs: number[]; dots: { id: string; color: string; top: number; title: string }[] }
+
+export function StudioView(props: ViewProps) {
+  const { doc, html, settings, onSettings } = props;
+  const libraryHref = props.libraryHref ?? "#/inbox";
+  const htmlEl = document.documentElement;
+  const rootRef = useRef<HTMLElement>(null);
+  const goalRef = useRef<HTMLSpanElement>(null);
+  const [list, setList] = useState<Highlight[]>(props.highlights);
+  const [progress, setProgress] = useProgress();
+  const [narr, setNarr] = useState<NarrationState | null>(null);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { size: screen, layout, layouts } = layoutOf(props);
+  const [setOpen, setSetOpen] = useState(false);
+  const [heads, setHeads] = useState<HTMLElement[]>([]);
+  const [readUpTo, setReadUpTo] = useState(0);
+  const [map, setMap] = useState<MapState>({ secs: [], dots: [] });
+  const now = useRef({ tocOpen, setOpen, menuOpen, layoutOpen });
+  now.current = { tocOpen, setOpen, menuOpen, layoutOpen };
+
+  const toast = (m: string) => apiRef.current?.toast(m);
+  const apiRef = useRef<ReturnType<typeof useEngine>>(null);
+  const panelApi = useRef<ReturnType<typeof usePanel> | null>(null);
+  // Focus mode hides the rail and strip; the Exit button, Esc and F bring them back.
+  const setFocus = (on: boolean) => {
+    // A panel sliding over the text would cover the Exit button, so focus closes it.
+    const pn = panelApi.current;
+    if (on && pn && pn.open && (pn.placement === "over" || pn.placement === "sheet")) pn.close();
+    htmlEl.dataset.focus = on ? "on" : "off";
+    toast(on ? "Focus mode on" : "Focus mode off");
+  };
+
+  const drawMap = useCallback(() => {
+    const a = apiRef.current, art = rootRef.current;
+    if (!a || !art || !art.offsetHeight) return;
+    const top = art.getBoundingClientRect().top + window.scrollY, h = art.offsetHeight;
+    const pos = (y: number) => Math.max(0, Math.min(100, ((y - top) / h) * 100));
+    setMap({
+      secs: [...art.querySelectorAll("h2")].map((x) => pos(x.getBoundingClientRect().top + window.scrollY)),
+      dots: a.highlights.flatMap((x) => { const r = a.rectOf(x.id); return r ? [{ id: x.id, color: x.color, top: pos(r.top), title: short(x.text, 80) }] : []; }),
+    });
+  }, []);
+  const drawTocState = () => {
+    const y = window.innerHeight * 0.4;
+    const hs = headsRef.current;
+    let k = 0;
+    while (k < hs.length && hs[k].getBoundingClientRect().top < y) k++;
+    setReadUpTo(k);
+  };
+
+  const api = useEngine(rootRef, props, {
+    onChange: (l) => { setList(l); drawMap(); },
+    onLayout: drawMap,
+    onProgress: (p, left) => { setProgress(p, left); drawTocState(); },
+    onNarration: (s) => { setNarr(s); htmlEl.dataset.narrating = s.playing ? "on" : "off"; },
+    onAsk: (s) => panelApi.current?.handlers.onAsk(s),
+    onToNotepad: (h) => panelApi.current?.handlers.onToNotepad(h),
+    onSendToNote: (h) => panelApi.current?.handlers.onSendToNote(h),
+    onSearch: (s) => searchWeb(s.text),
+    onChart: (data, table) => panelApi.current?.handlers.onChart(data, table),
+    // Esc closes whatever is open first; with nothing open it leaves focus mode
+    onEscape: () => {
+      const { tocOpen: t, setOpen: s, menuOpen: m, layoutOpen: lo } = now.current;
+      if (lo) { setLayoutOpen(false); return; }
+      const closed = panelApi.current?.escape() ?? false;
+      const open = closed || t || s || m;
+      setTocOpen(false); setSetOpen(false); setMenuOpen(false);
+      if (!open && htmlEl.dataset.focus === "on") setFocus(false);
+    },
+    onToggleFocus: () => setFocus(htmlEl.dataset.focus !== "on"),
+  });
+  apiRef.current = api;
+  const panel = usePanel({ props, api, apiRef, list, toast: (m) => toast(m), onLayoutSheet: () => setLayoutOpen(true) });
+  panelApi.current = panel;
+  const tocDocked = layout.contents && screen === "wide" && (props.viewport?.width ?? window.innerWidth) >= 1280;
+  const headsRef = useRef<HTMLElement[]>([]);
+
+  // The article's sections, once its HTML is in.
+  useEffect(() => {
+    const hs = rootRef.current ? [...rootRef.current.querySelectorAll<HTMLElement>("h2")] : [];
+    headsRef.current = hs;
+    setHeads(hs);
+  }, [api, html]);
+
+  // The map moves once the panel has slid; the contents pane and map follow the layout.
+  useLayoutEffect(() => {
+    const t = setTimeout(drawMap, 300);
+    return () => clearTimeout(t);
+  }, [panel.open, panel.placement, htmlEl, drawMap]);
+  useLayoutEffect(() => {
+    htmlEl.dataset.toc = tocDocked ? "docked" : "drawer";
+    htmlEl.dataset.minimap = layout.minimap || screen !== "wide" ? "on" : "off";
+  }, [tocDocked, layout.minimap, screen, htmlEl]);
+  useEffect(() => () => { delete htmlEl.dataset.narrating; delete htmlEl.dataset.focus; delete htmlEl.dataset.toc; delete htmlEl.dataset.minimap; }, [htmlEl]);
+
+  // A press anywhere else closes the contents drawer and the settings card.
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t || !t.closest) return;
+      if (!t.closest(".toc, .r-toc")) setTocOpen(false);
+      if (!t.closest(".rd-menu, .s-more")) setMenuOpen(false);
+      if (!t.closest(".sheet, .r-aa, .s-aa")) setSetOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, []);
+
+  const goal = docGoal(doc);
+  useEffect(() => { const g = goalRef.current; if (g && document.activeElement !== g) g.textContent = goal; }, [goal]);
+
+  const p = progress.pct;
+  const n = api?.narrator;
+  const mode = resolveMode(settings.mode);
+  const tones = VIEW_TONES.studio[mode];
+  const tone = themeFor(settings, "studio", mode);
+  const font = fontFor(settings, "studio");
+  const size = clampSize(settings.size);
+  const kind = kindLabel(doc);
+  const tags = [...new Set((doc.tags || []).slice(0, 2).filter(Boolean))];
+  const sections = [{ title: "Introduction", el: null as HTMLElement | null }, ...heads.map((h) => ({ title: (h.textContent || "").trim(), el: h }))];
+  const toggleDone = () => { const v = !doc.done; props.onDone(v); toast(v ? "Marked as finished" : "Marked as not finished"); };
+  const setLayout = (patch: Parameters<typeof editLayout>[1]) => props.onLayouts?.({ ...layouts, [screen]: editLayout(layout, patch) });
+  const bar = (id: string) => layout.bar.includes(id);
+
+  return (
+    <div className="rd rd-studio">
+      <nav className="rail" aria-label="Main">
+        <a className="rbtn" href={libraryHref} title="Library" aria-label="Back to the library"><Icon name="book" /><span className="rl">Library</span></a>
+        <button className="rbtn r-toc" title="Contents" aria-label="Contents" aria-expanded={tocOpen} onClick={() => { setTocOpen((o) => !o); setSetOpen(false); }}>
+          <Icon name="list" /><span className="rl">Contents</span>
+        </button>
+        <button className="rbtn" title="Focus mode (F)" aria-label="Focus mode" onClick={() => setFocus(htmlEl.dataset.focus !== "on")}>
+          <Icon name="focus" /><span className="rl">Focus</span>
+        </button>
+        <button className="rbtn" title="Layout" aria-label="Layout" onClick={() => setLayoutOpen(true)}>
+          <Icon name="layout" /><span className="rl">Layout</span>
+        </button>
+        <span className="grow" />
+        <button className="rbtn r-aa" title="Reading settings" aria-label="Reading settings" aria-expanded={setOpen} onClick={() => { setSetOpen((o) => !o); setTocOpen(false); }}>
+          <Icon name="type" />
+        </button>
+      </nav>
+
+      <aside className={`toc${tocOpen || tocDocked ? " is-open" : ""}`} aria-label="Contents" inert={!tocOpen && !tocDocked}>
+        <h3 className="mono">Contents</h3>
+        <div>
+          {sections.map((s, i) => {
+            const count = list.filter((h) => (h.section || "Introduction") === s.title).length;
+            return (
+              <button
+                key={i}
+                className={i === 0 || i <= readUpTo ? "read" : ""}
+                onClick={() => { (s.el || rootRef.current)?.scrollIntoView({ behavior: "smooth", block: "start" }); if (!tocDocked) setTocOpen(false); }}
+              >
+                <span className="n">{String(i).padStart(2, "0")}</span>
+                <span>{s.title}</span>
+                <span className="c">{count ? `${count} ◆` : ""}</span>
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+
+      <div className="wrap">
+        <header className="strip">
+          <span className="crumbs mono"><a href={libraryHref}>Library</a> / Reading now / <b>{doc.title}</b></span>
+          <span className="sp" />
+          {(bar("listen") || narr?.active) && <div className="listen" data-active={String(!!narr?.active)}>
+            <button className="ctl" aria-label="Previous paragraph" onClick={() => n?.prev()}><Icon name="rewind" /></button>
+            <button aria-label={narr?.playing ? "Pause" : "Listen"} onClick={() => n?.toggle()}><Icon name={narr?.playing ? "pause" : narr?.active ? "play" : "headphones"} /></button>
+            <button className="ctl" aria-label="Next paragraph" onClick={() => n?.next()}><Icon name="forward" /></button>
+            <span className="lbl mono">{narr?.active ? `¶ ${narr.index + 1}/${narr.total} · ${narr.minutesLeft} min` : "Listen"}</span>
+            <button className="ctl mono" aria-label="Playback speed" onClick={() => n?.cycleRate()}>{(narr?.rate ?? 1) + "×"}</button>
+            <button className="ctl" aria-label="Stop" onClick={() => n?.stop()}><Icon name="x" /></button>
+          </div>}
+          {bar("progress") && <span className="pct mono">{Math.round(p * 100)}%</span>}
+          {bar("ask") && <button className="chip mono" onClick={() => panel.openPanel("ask")}><Icon name="sparkles" />Ask</button>}
+          {bar("search") && <button className="chip mono" aria-label="Search" onClick={() => panel.openPanel("search")}><Icon name="search" /></button>}
+          <button className={`chip mono${panel.open ? " on" : ""}`} aria-expanded={panel.open} title={"Side panel (\\)"} onClick={panel.toggle}>
+            <Icon name="panel" />{panel.open ? "Hide" : "Research"}
+          </button>
+          <button className="chip phone-only s-aa" aria-label="Reading settings" onClick={() => setSetOpen((o) => !o)}>Aa</button>
+          <div className="s-more">
+            <button className="chip" aria-label="More" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}><Icon name="more" /></button>
+            {menuOpen && (
+              <ReaderMenu
+                doc={doc}
+                articleText={() => api?.text() || doc.text || ""}
+                toast={toast}
+                onClose={() => setMenuOpen(false)}
+                items={[
+                  { label: "Contents", icon: "list", run: () => setTocOpen(true) },
+                  { label: "Focus mode", icon: "focus", run: () => setFocus(true) },
+                  { label: "Notes and highlights", icon: "notepad", run: () => panel.openPanel("notepad") },
+                  { label: "Search", icon: "search", run: () => panel.openPanel("search") },
+                  { label: doc.done ? "Mark as not finished" : "Mark as read", icon: "check", run: toggleDone },
+                  { label: "Layout…", icon: "layout", run: () => setLayoutOpen(true) },
+                ]}
+              />
+            )}
+          </div>
+        </header>
+
+        <main>
+          <section className="head">
+            <div>
+              <p className="kick mono">{[kind, doc.genre, doc.author].filter(Boolean).join(" · ")}</p>
+              <h1>{doc.title}</h1>
+              {doc.summary && <p className="dek">{doc.summary}</p>}
+              {!!tags.length && <div className="tags">{tags.map((t) => <span key={t} className="tag mono">{t}</span>)}</div>}
+              {doc.previewOnly && <p className="preview-note">Only the start of this article was available: the site keeps the rest for subscribers.</p>}
+            </div>
+          </section>
+
+          <details className="goalcard">
+            <summary>Reading goal and tools</summary>
+            <span
+              className="goaltext"
+              ref={goalRef}
+              contentEditable
+              suppressContentEditableWarning
+              role="textbox"
+              aria-label="Reading goal"
+              spellCheck={false}
+              data-placeholder="What do you want to get from this? Click to write it."
+              onBlur={(e) => { const g = (e.currentTarget.textContent || "").trim(); if (g !== goal) { props.onGoal(g); toast("Goal saved"); } }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+            />
+            <div className="row">
+              <div className="meter"><span style={{ width: `${(p * 100).toFixed(1)}%` }} /></div>
+              <span className="pct2 mono">{p > 0.98 ? "Finished" : `${p === 0 && !progress.left ? (api?.totalMinutes ?? 1) : progress.left} min left`}</span>
+            </div>
+            <div className="acts">
+              <button className="chip mono" disabled={!goal} title={goal ? "" : "Write a goal first"} onClick={() => panel.ask(`Am I on track for my goal: ${goal}`, "goal")}><Icon name="sparkles" />Am I on track?</button>
+              <button className="chip mono" onClick={() => panel.ask(goal ? `List the key points of this article for my goal: ${goal}` : "List the key points of this article.", "goal")}><Icon name="list" />Key points</button>
+              <button className="chip mono" onClick={toggleDone}><Icon name="check" />{doc.done ? "Finished" : "Mark as read"}</button>
+            </div>
+          </details>
+
+          <article className="article-body" ref={rootRef} dangerouslySetInnerHTML={{ __html: html }} />
+
+          <section className="end">
+            <p>You reached the end. Did it answer your question?</p>
+            <div className="acts">
+              <button className="chip mono" onClick={toggleDone}><Icon name="check" />{doc.done ? "Finished" : "Mark as read"}</button>
+              {goal && <button className="chip mono" onClick={() => panel.ask(`Did this article answer my goal: ${goal}? What did it say, and what is still open?`, "goal")}><Icon name="sparkles" />Check my goal</button>}
+              <button className="chip mono" onClick={() => panel.openPanel("notepad")}><Icon name="note" />Review notes</button>
+              <a className="chip mono" href={libraryHref}><Icon name="book" />Back to library</a>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <div className="minimap" aria-label="Highlights map">
+        {map.secs.map((top, i) => <span key={`s${i}`} className="sec" style={{ top: `${top}%` }} />)}
+        {map.dots.map((d) => (
+          <button key={d.id} className="dot" style={{ top: `${d.top}%`, "--hl": `var(--sw-${d.color})` } as React.CSSProperties} title={d.title} aria-label="Go to highlight" onClick={() => api?.scrollTo(d.id)} />
+        ))}
+        <span className="you" style={{ top: `${p * 100}%` }} />
+      </div>
+
+      {panel.element}
+      <button className="focus-exit" type="button" aria-label="Exit focus mode" onClick={() => setFocus(false)}><Icon name="x" />Exit focus</button>
+      <button className="focus-notes" type="button" aria-label="Open notes (leaves focus mode)" onClick={() => { setFocus(false); panel.openPanel("notepad"); }}><Icon name="note" /></button>
+      <LayoutSheet open={layoutOpen} size={screen} layouts={layouts} onLayouts={(next, label) => props.onLayouts?.(next, label)} onClose={() => setLayoutOpen(false)} toast={toast} />
+
+      <div className={`sheet${setOpen ? " is-open" : ""}`} role="dialog" aria-label="Reading settings" inert={!setOpen}>
+        <div className="grp">
+          <h3 className="mono">Appearance</h3>
+          <div className="seg">{MODES.map(([m, label]) => <button key={m} aria-pressed={settings.mode === m} onClick={() => onSettings({ mode: m })}>{label}</button>)}</div>
+          <p className="hint">{MODE_HINTS.studio[settings.mode] || ""}</p>
+        </div>
+        {tones.length > 1 && (
+          <div className="grp">
+            <h3 className="mono">Page colour</h3>
+            <ToneCards tones={tones} value={tone} label="Page colour" onPick={(id) => onSettings({ tones: { ...settings.tones, studio: { ...settings.tones.studio, [mode]: id } } })} />
+          </div>
+        )}
+        <div className="grp">
+          <h3 className="mono">Typeface</h3>
+          <div className="seg">
+            {VIEW_FONTS.studio.map(([id, label]) => (
+              <button key={id} aria-pressed={font === id} style={id !== "sans" ? { fontFamily: FONT_FAMILY[id] } : undefined} onClick={() => onSettings({ font: { ...settings.font, studio: id } })}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="grp">
+          <h3 className="mono">Size</h3>
+          <div className="stepper">
+            <button aria-label="Smaller" onClick={() => onSettings({ size: Math.max(SIZE_MIN, size - 1) })}>−</button>
+            <span className="mono">{size} px</span>
+            <button aria-label="Larger" onClick={() => onSettings({ size: Math.min(SIZE_MAX, size + 1) })}>+</button>
+          </div>
+        </div>
+        <div className="grp">
+          <h3 className="mono">Line spacing</h3>
+          <div className="seg">{LEADING.map(([v, label]) => <button key={v} aria-pressed={settings.leading === v} onClick={() => onSettings({ leading: v })}>{label}</button>)}</div>
+        </div>
+        <div className="grp">
+          <h3 className="mono">Width</h3>
+          <div className="seg">{WIDTH.map(([v, label]) => <button key={v} aria-pressed={settings.width === v} onClick={() => (props.onLayouts ? setLayout({ textWidth: v }) : onSettings({ width: v }))}>{label}</button>)}</div>
+          <p className="hint">For {screen === "wide" ? "wide" : screen === "middle" ? "middle-sized" : "phone"} screens.</p>
+        </div>
+        <div className="switchrow"><span>Justify text</span><button className="switch" aria-pressed={!!settings.justify} aria-label="Justify text" onClick={() => onSettings({ justify: !settings.justify })} /></div>
+        <div className="grp" style={{ margin: "18px 0 0" }}>
+          <h3 className="mono">Look</h3>
+          <div className="seg">{LOOKS.map(([v, label]) => {
+            const cur = screen !== "phone" && layout.look !== "auto" ? layout.look : settings.look || "auto";
+            return <button key={v} aria-pressed={cur === v} onClick={() => (screen !== "phone" && props.onLayouts ? setLayout({ look: v }) : onSettings({ look: v }))}>{label}</button>;
+          })}</div>
+          <button className="chip mono" style={{ marginTop: 10 }} onClick={() => { setSetOpen(false); setLayoutOpen(true); }}><Icon name="layout" />Layout…</button>
+        </div>
+        <div className="grp" style={{ margin: "18px 0 0" }}><h3 className="mono">Highlight colours</h3><HighlightPicker colors={settings.colors} onColors={(colors) => onSettings({ colors })} toast={toast} /></div>
+      </div>
+    </div>
+  );
+}

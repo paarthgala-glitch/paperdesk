@@ -1,0 +1,30 @@
+# macOS / local tooling
+.DS_Store
+.backups/
+.claude/
+*.textClipping
+
+# Dependencies and build output
+node_modules/
+dist/
+.server/
+.vercel/
+.wrangler/
+.railway/
+*.tsbuildinfo
+
+# Secrets and local settings (the two *.example templates stay tracked)
+.env
+.env.*
+!.env.example
+!.env.railway.example
+*.local
+.dev.vars
+
+# Local data: usage counters, hosted access key, setup link
+.reader-data/
+
+# Local planning, reviews and early prototypes
+/PLAN.md
+/REVIEW-*.md
+/prototypes/

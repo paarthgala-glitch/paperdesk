@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <path fill="#ffe2bd" d="M0 0h400v500H0z"/>
+  <g fill="#4b1712" text-anchor="middle" font-family="Georgia,serif" font-style="italic" font-weight="bold" font-size="39">
+    <text x="200" y="63">ECHOES OF</text><text x="200" y="106">TOMORROW</text>
+    <text x="200" y="147" font-size="17">Paperdesk Editions</text>
+  </g>
+  <circle cx="318" cy="216" r="45" fill="#d0140a"/>
+  <path fill="#42211c" id="bird" d="M81 212q32 6 37 24q7-10 37-9q-24-8-36 1q-12-16-38-16"/>
+  <use href="#bird" transform="translate(83 -40)"/><use href="#bird" transform="translate(89 100) scale(.7)"/>
+  <path fill="#fa8e2f" d="M400 267Q363 213 307 276T189 309Q107 259 75 400H0v100h400"/>
+  <path fill="#be1b0b" d="M0 205C75 213 45 327 136 343S254 428 307 500H0"/>
+  <path fill="#740a0e" d="M0 302C71 306 52 407 159 422L333 500H0"/>
+  <path fill="#f44808" d="M400 298C301 303 345 417 255 414Q212 410 186 500H400"/>
+</svg>

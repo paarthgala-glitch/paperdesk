@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 245" fill="none">
+  <path d="M30 197C0 119 73 49 147 60C213 72 235 4 309 42C374 76 380 179 350 197Z" fill="#cde7ff"/>
+  <circle cx="262" cy="85" r="49" fill="#ffd16a"/>
+  <path d="M41 104h96c-4-10-14-11-24-9-7-27-42-29-51 0q-15-2-21 9m259-11h59q-2-8-14-6c-7-20-31-14-33 0q-8 0-12 6" fill="#fff"/>
+  <path d="M13 197h366" stroke="#405d70" stroke-linecap="round" stroke-width="2"/>
+  <ellipse cx="192" cy="207" rx="152" ry="8" fill="#bfdaf4"/>
+  <g stroke="#244059" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M82 160Q50 82 23 93q-2 44 59 67Z" fill="#50bba4"/>
+    <path d="M81 166Q45 76 94 52q22 37-13 114Z" fill="#2a997a"/>
+    <path d="M80 162q22-69 55-71-3 40-55 71Z" fill="#99d597"/>
+    <path d="M82 159L47 113m35 48 3-73m-3 71 33-49"/>
+    <path d="M48 145h66l-9 52H57z" fill="#ff9375"/>
+    <path d="M45 141h72v12H45z" fill="#ffb19a"/>
+    <path d="M111 168h170v29H111q-14-14 0-29Z" fill="#277ed0"/>
+    <path d="M281 173H114q-8 9 0 18h167q-6-9 0-18Z" fill="#fff7d8"/>
+    <path d="M128 181h91m32-8v35l9-6 7 6v-35" fill="#fc6f50"/>
+    <path d="M133 144h162q10 12 0 24H133Z" fill="#fd735a"/>
+    <path d="M133 149h158q6 7 0 14H133q6-7 0-14Z" fill="#fff6dc"/>
+    <path d="M146 156h116" stroke-width="1.2"/>
+    <g transform="rotate(-13 191 140)">
+      <rect x="113" y="72" width="85" height="72" rx="4" fill="#168cca"/>
+      <path d="M155 89q-20-20-48-14v62q32-9 48 7 19-14 48-7V75q-29-6-48 14Z" fill="#fffcf2"/>
+      <path d="M155 89v55m-38-56q17 0 28 8m-28 0q14 0 28 8m-28 0q12 0 22 6m27-13q13-10 26-9m-26 17q13-10 26-9m-26 17q13-10 26-9" stroke-width="1.6"/>
+    </g>
+    <path d="M338 152q36-6 19 20-6 8-22 7" stroke-width="7"/>
+    <path d="M291 139h56q0 57-28 58-28 0-28-58Z" fill="#ffcc52"/>
+    <path d="M307 126q-9-8 0-16m14 16q-10-10 1-22" stroke="#5481a2" stroke-width="2.2"/>
+    <path d="M307 159v3m20-3v3m-14 5q5 6 10 0"/>
+    <path d="M175 40v13m-6-6h12m37-27v13m-6-6h12M39 63v13m-6-6h12" stroke="#3575a4" stroke-width="2"/>
+  </g>
+</svg>

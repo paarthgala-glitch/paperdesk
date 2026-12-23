@@ -1,0 +1,17 @@
+node_modules
+dist
+.server
+.vercel
+.git
+.env
+.env.*
+.dev.vars
+.reader-data
+.backups
+.railway
+.wrangler
+*.tsbuildinfo
+**/*.test.*
+**/fixtures
+**/test-utils.*
+**/.DS_Store

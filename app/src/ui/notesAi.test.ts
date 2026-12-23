@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { DRAFT_ACTION, NOTE_COMMANDS, SELECTION_ACTIONS, actionById, aiProblem, buildRequest, cardsAsHighlights, clip, parseTitleTags } from "./notesAi";
+
+const note = { title: "Plan", markdown: "# Plan\n\nSome words." };
+
+describe("notes AI requests", () => {
+  it("has every action the plan lists", () => {
+    expect(SELECTION_ACTIONS.map((a) => a.label)).toEqual(["Clearer", "Shorter", "Longer", "Friendlier", "Fix grammar", "Explain", "Simplify", "Summarise", "Translate", "Make bullets", "Make a checklist"]);
+    expect(NOTE_COMMANDS.map((a) => a.label)).toEqual(["Continue writing", "Summarise this article into notes", "Key points", "Outline from my highlights", "Questions to think about", "Flashcards", "Action items", "Make a table", "Suggest title and tags"]);
+  });
+
+  it("sends the selection as quoted material, with the note for context", () => {
+    const r = buildRequest(actionById("grammar")!, { selection: "teh cat", note });
+    expect(r.prompt).toMatch(/grammar/i);
+    expect(r.prompt).not.toContain("teh cat");
+    expect(r.context[0]).toEqual({ label: "Selected text", text: "teh cat" });
+    expect(r.context[1].text).toContain("Some words.");
+  });
+
+  it("puts the language into Translate", () => {
+    expect(buildRequest(actionById("translate")!, { selection: "hello", note, language: "French" }).prompt).toContain("into French");
+  });
+
+  it("explains what's missing instead of asking the AI", () => {
+    expect(() => buildRequest(actionById("clearer")!, { selection: "  ", note })).toThrow("Select some text");
+    expect(() => buildRequest(actionById("summarise-article")!, { note, article: null })).toThrow(/article/);
+    expect(() => buildRequest(actionById("outline")!, { note, highlights: [] })).toThrow(/no highlights/);
+    expect(() => buildRequest(actionById("key-points")!, { note: { title: "", markdown: " " } })).toThrow(/Write something/);
+  });
+
+  it("sends the article for article commands and highlights for the outline and first draft", () => {
+    const a = buildRequest(actionById("summarise-article")!, { note, article: { title: "Art", text: "Body" } });
+    expect(a.context).toEqual([{ label: "Article", title: "Art", text: "Body" }]);
+    const o = buildRequest(actionById("outline")!, { note, highlights: [{ text: "one", note: "mine", title: "Art" }] });
+    expect(o.context[0].text).toBe("1. “one”\n   My note: mine\n   From: Art");
+    const d = buildRequest(DRAFT_ACTION, { note, highlights: [{ text: "x" }] });
+    expect(d.context).toHaveLength(1);
+  });
+
+  it("clips long material and says so", () => {
+    expect(clip("abcdef", 3)).toBe("abc\n\n[…the rest was left out to keep this short]");
+    expect(clip(" ab ", 3)).toBe("ab");
+  });
+
+  it("reads a suggested title and tags", () => {
+    expect(parseTitleTags("Title: **Why sleep matters**\nTags: Sleep, #health, sleep, a very long tag that goes on and on and on forever")).toEqual({ title: "Why sleep matters", tags: ["sleep", "health"] });
+    expect(parseTitleTags("nothing useful")).toEqual({ title: "", tags: [] });
+  });
+
+  it("lists the quote cards in a note as highlights", () => {
+    expect(cardsAsHighlights({ type: "doc", content: [{ type: "quoteCard", attrs: { text: "a", note: "n", title: "T" } }, { type: "paragraph" }] })).toEqual([{ text: "a", note: "n", title: "T" }]);
+  });
+
+  it("turns AI errors into plain English; retired helper codes are plain server problems", () => {
+    const err = (code: string, message = "") => Object.assign(new Error(message), { code });
+    expect(aiProblem(err("waiting-mac"))).toMatchObject({ useOpenAi: false, retry: false });
+    expect(aiProblem(err("waiting-mac")).message).not.toMatch(/Mac/);
+    expect(aiProblem(err("server"))).toMatchObject({ useOpenAi: false, retry: true });
+    expect(aiProblem(err("not-set-up", "AI isn’t set up on this server yet."))).toEqual({ message: "AI isn’t set up on this server yet.", useOpenAi: false, retry: false });
+    expect(aiProblem(err("limit")).message).toMatch(/limit/);
+    expect(aiProblem(new TypeError("Failed to fetch")).message).toMatch(/problem/);
+  });
+});

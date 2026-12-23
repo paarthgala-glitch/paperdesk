@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500">
+  <path fill="#272554" d="M0 0h400v500H0z"/>
+  <g text-anchor="middle" font-family="Arial,sans-serif" font-weight="900">
+    <text x="200" y="65" fill="#fff8e9" font-size="40">THE OLD</text><text x="200" y="136" fill="#ffa235" font-size="73" letter-spacing="-3">GUITAR</text>
+  </g>
+  <path fill="#16c7a8" d="M0 337l106-113 112 226-86-42-48 92H0z"/>
+  <path fill="#995392" d="M400 353L221 500h179"/>
+  <g transform="rotate(-34 193 354)">
+    <path fill="#ff785d" d="M180 286c-38-70-121-58-127 12C-63 297-69 483 72 468c64-7 66-52 65-82 72-4 67-69 43-100"/>
+    <path fill="#e6a951" d="M106 320h302v33H106z"/>
+    <circle cx="105" cy="336" r="47" fill="#49243c" stroke="#ffc375" stroke-width="6"/>
+    <path stroke="#ffe5ab" stroke-width="3" d="M38 326h368M38 336h368M38 346h368"/>
+    <path stroke="#49243c" stroke-width="13" d="M42 305v62"/>
+    <path fill="#ffb195" d="M240 508l-6-116c-12-9-23-63-12-65s8 24 18 26c0-9-5-62 4-62s7 25 12 35c0-3-4-38 5-37s5 26 11 36q1-37 10-26l3 68-10 21 19 111"/>
+  </g>
+  <g fill="#ffdf9c" font-size="48"><text x="54" y="224">♫</text><text x="310" y="415">♪</text></g>
+</svg>

@@ -1,0 +1,276 @@
+import "fake-indexeddb/auto";
+import kit from "../../../prototypes/kit.js?raw";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { db, dbNameFor, isQuotaError, mapStorageError, onLocalWrite, QUOTA_MESSAGE, setCurrentUser } from "./db";
+import {
+  DEFAULT_SETTINGS, allHighlights, docFolders, findBySource, getDoc, getPosition, getSettings, listDocs, listHighlights,
+  putHighlight, removeDoc, removeHighlight, saveDoc, searchAll, setPosition, setSettings, updateDoc, type NewDoc,
+} from "./repo";
+import { ReaderError, type Highlight } from "./types";
+
+let n = 0;
+beforeEach(() => setCurrentUser(`test-${Date.now()}-${n++}`)); // a fresh database per test
+
+function newDoc(over: Partial<NewDoc> = {}): NewDoc {
+  return {
+    kind: "article", title: "The Quiet Web", author: "Ada Lane", siteName: "Example", url: "https://example.com/quiet",
+    sourceKey: "url:example.com/quiet", html: "<p>Small sounds matter.</p>", text: "Small sounds matter.", words: 3,
+    leadImage: "", published: "", summary: "", genre: "Reading & Writing", tags: ["reading"], userSet: {}, previewOnly: false,
+    extractor: "test", ...over,
+  };
+}
+const hl = (over: Partial<Highlight> = {}): Highlight => ({
+  id: crypto.randomUUID(), docId: "d1", color: "yellow", note: "", start: 0, end: 5, text: "Small", prefix: "", suffix: " sounds",
+  created: Date.now(), updatedAt: 0, deleted: false, ...over,
+});
+const outboxKeys = async () => (await db().outbox.toArray()).map((e) => e.key).sort();
+
+describe("docs", () => {
+  it("lists only where each item is filed, without removed ones", async () => {
+    const a = await saveDoc(newDoc({ sourceKey: "url:a", folderId: "f1" }));
+    const b = await saveDoc(newDoc({ sourceKey: "url:b" }));
+    const gone = await saveDoc(newDoc({ sourceKey: "url:c" }));
+    await removeDoc(gone.id);
+    const places = await docFolders();
+    expect(places).toHaveLength(2);
+    expect(places).toEqual(expect.arrayContaining([{ id: a.id, folderId: "f1" }, { id: b.id, folderId: b.folderId }]));
+  });
+
+  it("saves, lists newest first, gets and updates", async () => {
+    const a = await saveDoc(newDoc({ title: "A", sourceKey: "url:a" }));
+    await new Promise((r) => setTimeout(r, 2));
+    const b = await saveDoc(newDoc({ title: "B", sourceKey: "url:b" }));
+    expect(a.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a).toMatchObject({ progress: 0, done: false, deleted: false, openedAt: 0 });
+    expect(a.updatedAt).toBeGreaterThan(0);
+    expect((await listDocs()).map((d) => d.title)).toEqual(["B", "A"]);
+    expect((await getDoc(a.id))?.title).toBe("A");
+    const before = (await getDoc(b.id))!.updatedAt;
+    const u = await updateDoc(b.id, { progress: 0.5, done: true, id: "ignored" } as any);
+    expect(u).toMatchObject({ id: b.id, progress: 0.5, done: true });
+    expect(u.updatedAt).toBeGreaterThan(before);
+    expect(await outboxKeys()).toEqual([`docs:${a.id}`, `docs:${b.id}`].sort());
+  });
+
+  it("keeps a given id", async () => {
+    const d = await saveDoc(newDoc({ id: "my-id" }));
+    expect(d.id).toBe("my-id");
+    const again = await saveDoc(newDoc({ id: "my-id", title: "Changed" }));
+    expect(again.addedAt).toBe(d.addedAt);
+    expect((await listDocs()).length).toBe(1);
+  });
+
+  it("keeps the optional reading goal", async () => {
+    const d = await saveDoc(newDoc());
+    await updateDoc(d.id, { goal: "Find the main claim" } as any);
+    expect(((await getDoc(d.id)) as any).goal).toBe("Find the main claim");
+    expect(((await saveDoc(newDoc({ title: "No goal", sourceKey: "x" }))) as any).goal).toBeUndefined();
+  });
+
+  it("updateDoc on a missing or removed item throws", async () => {
+    await expect(updateDoc("nope", { title: "x" })).rejects.toThrow(/isn't in your library/);
+    const d = await saveDoc(newDoc());
+    await removeDoc(d.id);
+    await expect(updateDoc(d.id, { title: "x" })).rejects.toThrow();
+  });
+
+  it("removes softly: hidden from the library, full text and highlights kept, queued", async () => {
+    const d = await saveDoc(newDoc());
+    await putHighlight(hl({ docId: d.id }));
+    await db().outbox.clear();
+    await removeDoc(d.id);
+    expect(await getDoc(d.id)).toBeUndefined();
+    expect(await listDocs()).toEqual([]);
+    expect(await findBySource(d.sourceKey)).toBeUndefined();
+    const row = await db().docs.get(d.id);
+    expect(row).toMatchObject({ deleted: true, html: "<p>Small sounds matter.</p>", text: "Small sounds matter.", title: "The Quiet Web" });
+    expect(row!.updatedAt).toBeGreaterThan(d.updatedAt);
+    expect((await listHighlights(d.id)).length).toBe(1);
+    expect(await outboxKeys()).toEqual([`docs:${d.id}`]);
+    await removeDoc(d.id); // twice is fine
+  });
+
+  it("revives a removed item with the same sourceKey: same id, highlights and progress back", async () => {
+    const d = await saveDoc(newDoc());
+    await updateDoc(d.id, { progress: 0.4 });
+    await putHighlight(hl({ docId: d.id, note: "keep me" }));
+    await removeDoc(d.id);
+    const back = await saveDoc(newDoc({ html: "<p>New copy</p>", text: "New copy" }));
+    expect(back.id).toBe(d.id);
+    expect(back).toMatchObject({ deleted: false, progress: 0.4, text: "New copy" });
+    expect(back.addedAt).toBeGreaterThanOrEqual(d.addedAt);
+    expect((await listHighlights(back.id))[0].note).toBe("keep me");
+    expect((await listDocs()).length).toBe(1);
+  });
+
+  it("findBySource finds live items only", async () => {
+    const d = await saveDoc(newDoc());
+    expect((await findBySource("url:example.com/quiet"))?.id).toBe(d.id);
+    expect(await findBySource("url:other")).toBeUndefined();
+    expect(await findBySource("")).toBeUndefined();
+  });
+});
+
+describe("highlights and positions", () => {
+  it("adds, updates, lists in text order, removes softly", async () => {
+    const a = hl({ start: 20, end: 25, color: "green" });
+    const b = hl({ start: 2, end: 6 });
+    await putHighlight(a);
+    await putHighlight(b);
+    expect((await listHighlights("d1")).map((h) => h.id)).toEqual([b.id, a.id]);
+    expect((await db().highlights.get(a.id))!.color).toBe("mint"); // old name
+    await putHighlight({ ...a, note: "A note" });
+    const got = await db().highlights.get(a.id);
+    expect(got!.note).toBe("A note");
+    expect(got!.created).toBe(a.created);
+    await removeHighlight(a.id);
+    expect((await listHighlights("d1")).map((h) => h.id)).toEqual([b.id]);
+    expect((await allHighlights()).map((h) => h.id)).toEqual([b.id]);
+    expect((await db().highlights.get(a.id))!.deleted).toBe(true);
+    expect(await outboxKeys()).toEqual([`highlights:${a.id}`, `highlights:${b.id}`].sort());
+  });
+
+  it("re-putting a removed highlight brings it back", async () => {
+    const a = hl();
+    await putHighlight(a);
+    await removeHighlight(a.id);
+    await putHighlight(a);
+    expect((await listHighlights("d1")).length).toBe(1);
+  });
+
+  it("saves the reading position", async () => {
+    expect(await getPosition("d1")).toBeUndefined();
+    await setPosition({ docId: "d1", offset: 120.6, snippet: "next words", updatedAt: 0 });
+    const p = await getPosition("d1");
+    expect(p).toMatchObject({ docId: "d1", offset: 121, snippet: "next words" });
+    expect(p!.updatedAt).toBeGreaterThan(0);
+    expect(await outboxKeys()).toEqual(["positions:d1"]);
+  });
+});
+
+describe("settings", () => {
+  it("defaults when nothing is saved", async () => {
+    expect(await getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("uses the prototype's default colour menu", () => {
+    const m = kit.match(/c\.filter\(\(id\) => COLORS\.some\(\(x\) => x\[0\] === id\)\) : (\[[^\]]+\])/);
+    expect(m).not.toBeNull();
+    expect(DEFAULT_SETTINGS.colors).toEqual(JSON.parse(m![1]));
+  });
+
+  it("merges patches, nested page colours and fonts one field at a time", async () => {
+    const s1 = await setSettings({ mode: "dark", size: 21 });
+    expect(s1).toMatchObject({ mode: "dark", size: 21, leading: "normal" });
+    const s2 = await setSettings({ tones: { pocket: { dark: "gray" } } as any, font: { studio: "fraunces" } as any });
+    expect(s2.mode).toBe("dark");
+    expect(s2.tones.pocket).toEqual({ light: "white", dark: "gray", eyesafe: "amber" });
+    expect(s2.tones.studio).toEqual(DEFAULT_SETTINGS.tones.studio);
+    expect(s2.font).toEqual({ pocket: "spectral", studio: "fraunces" });
+    expect(s2.updatedAt).toBeGreaterThan(s1.updatedAt);
+    expect(await getSettings()).toEqual(s2);
+    expect(await outboxKeys()).toEqual(["settings:me"]);
+  });
+
+  it("rejects bad values and cleans the colour list", async () => {
+    const s = await setSettings({ mode: "neon" as any, size: 400, colors: ["green", "mint", "bogus", "coral", "yellow", "blue", "pink"] });
+    expect(s.mode).toBe("light");
+    expect(s.size).toBe(19);
+    expect(s.colors).toEqual(["mint", "coral", "yellow", "blue", "pink"]);
+  });
+});
+
+describe("one library per person", () => {
+  it("keeps each person's data in their own database", async () => {
+    setCurrentUser("owner");
+    const mine = await saveDoc(newDoc({ title: "Owner's" }));
+    await setSettings({ mode: "dark" });
+    expect(db().name).toBe("reader-owner");
+    setCurrentUser("sister");
+    expect(db().name).toBe("reader-sister");
+    expect(await listDocs()).toEqual([]);
+    expect(await getDoc(mine.id)).toBeUndefined();
+    expect((await getSettings()).mode).toBe("light");
+    expect((await searchAll("owner")).docs).toEqual([]);
+    await saveDoc(newDoc({ title: "Sister's" }));
+    setCurrentUser("owner");
+    expect((await listDocs()).map((d) => d.title)).toEqual(["Owner's"]);
+    setCurrentUser(null);
+    expect(db().name).toBe("reader-local");
+    expect(dbNameFor(null)).toBe("reader-local");
+    expect(await listDocs()).toEqual([]);
+  });
+
+
+});
+
+describe("searchAll", () => {
+  it("finds docs by title, author and text, and highlights by text and note, ignoring case", async () => {
+    const a = await saveDoc(newDoc({ title: "Gardens of Stone", author: "Mira Holt", text: "Moss grows slowly on the north side.", sourceKey: "a" }));
+    const b = await saveDoc(newDoc({ title: "On Moss", author: "Kit Reyes", text: "Nothing about stones here.", sourceKey: "b" }));
+    await putHighlight(hl({ docId: a.id, text: "Moss grows slowly", note: "" }));
+    await putHighlight(hl({ docId: b.id, text: "Nothing about", note: "Compare with the GARDEN essay" }));
+    expect((await searchAll("MIRA")).docs.map((d) => d.id)).toEqual([a.id]);
+    expect((await searchAll("north side")).docs.map((d) => d.id)).toEqual([a.id]);
+    const moss = await searchAll("moss");
+    expect(moss.docs.map((d) => d.id)).toEqual([b.id, a.id]); // title match first
+    expect(moss.docs[0].html).toBe("");
+    expect(moss.highlights.map((h) => h.docId)).toEqual([a.id]);
+    expect((await searchAll("garden")).highlights.map((h) => h.docId)).toEqual([b.id]);
+    expect(await searchAll("   ")).toEqual({ docs: [], highlights: [], notes: [] });
+    expect((await searchAll("zebra")).docs).toEqual([]);
+  });
+
+  it("sees changes since the last search, and hides removed items", async () => {
+    const a = await saveDoc(newDoc({ title: "First", sourceKey: "a" }));
+    expect((await searchAll("first")).docs.length).toBe(1);
+    await updateDoc(a.id, { title: "Renamed" });
+    expect((await searchAll("first")).docs.length).toBe(0);
+    expect((await searchAll("renamed")).docs.length).toBe(1);
+    await removeDoc(a.id);
+    expect((await searchAll("renamed")).docs.length).toBe(0);
+  });
+
+  it("is quick enough for a few thousand docs", async () => {
+    const text = "lorem ipsum dolor sit amet ".repeat(400);
+    await db().docs.bulkPut(Array.from({ length: 3000 }, (_, i) => ({ ...newDoc({ title: `Doc ${i}`, text: i === 2999 ? text + " needle" : text }), id: `d${i}`, folderId: "", addedAt: i, openedAt: 0, progress: 0, done: false, updatedAt: 1, deleted: false })));
+    await db().meta.put({ key: "docsRev", value: 99 });
+    await searchAll("warm-up");
+    const t = performance.now();
+    for (let i = 0; i < 5; i++) expect((await searchAll("NEEDLE")).docs.map((d) => d.id)).toEqual(["d2999"]);
+    expect((performance.now() - t) / 5).toBeLessThan(150);
+  });
+});
+
+describe("storage full", () => {
+  it("recognises quota errors however they are wrapped", () => {
+    expect(isQuotaError(Object.assign(new Error("x"), { name: "QuotaExceededError" }))).toBe(true);
+    expect(isQuotaError({ name: "AbortError", message: "aborted", inner: { name: "QuotaExceededError", message: "" } })).toBe(true);
+    expect(isQuotaError({ name: "OpenFailedError", message: "QuotaExceededError: The quota has been exceeded." })).toBe(true);
+    expect(isQuotaError(new Error("something else"))).toBe(false);
+    const e = new Error("other");
+    expect(mapStorageError(e)).toBe(e);
+  });
+
+  it("turns a full disk into ReaderError('quota') on writes", async () => {
+    const d = db();
+    vi.spyOn(d.docs, "put").mockRejectedValueOnce(Object.assign(new Error("full"), { name: "QuotaExceededError" }));
+    const err = await saveDoc(newDoc()).catch((e) => e);
+    expect(err).toBeInstanceOf(ReaderError);
+    expect(err.code).toBe("quota");
+    expect(err.message).toBe(QUOTA_MESSAGE);
+    vi.spyOn(d.highlights, "put").mockRejectedValueOnce({ name: "AbortError", message: "Transaction aborted", inner: { name: "QuotaExceededError" } });
+    await expect(putHighlight(hl())).rejects.toMatchObject({ code: "quota" });
+    vi.restoreAllMocks();
+  });
+
+  it("tells sync after each write", async () => {
+    const f = vi.fn();
+    const off = onLocalWrite(f);
+    await saveDoc(newDoc());
+    await setSettings({ dim: 0.2 });
+    off();
+    await setSettings({ dim: 0.3 });
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+});

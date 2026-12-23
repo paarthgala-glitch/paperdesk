@@ -1,0 +1,87 @@
+# Paperdesk
+
+Paperdesk saves your articles, highlights, notes and reading position locally. It works without a sign-in. OpenAI is optional for text assistance and voice transcription.
+
+## One library on Mac and phone
+
+Follow [the deployment guide](./DEPLOYMENT.md) to connect the Vercel app to the Railway backend and Neon Postgres. Generate the private link once, open it on each device and choose **Settings → Sync → Turn on sync**. If your Mac library already lives on localhost, restart the local server after generating the link, then turn on sync at the original Mac address. Your existing items will upload automatically. Only Railway needs the Neon connection string. Local use without sync needs no hosted services.
+
+## Run locally
+
+Use Node 22.19 or later (CI uses Node 24). In the `app` folder:
+
+```sh
+npm ci
+npm run setup:local
+npm run build
+npm start
+```
+
+Open **http://localhost:5173**. For daily use, just run `npm start` from this folder. Keep this terminal running while using voice or importing article links. For code editing use `npm run dev`; `npm run preview` does not include the API.
+
+To enable OpenAI, put your API key in the ignored `.env.local` file:
+
+```dotenv
+OPENAI_API_KEY=your-key-here
+```
+
+Restart the server after changing settings. The key stays on the server; never put it in notes or browser settings. Notes and reading work without it. OpenAI calls are separately billed.
+
+If port 5173 is occupied, stop your other Paperdesk process or use `READER_PORT=5180 npm start`. **Keep using the same address, port, browser and profile**: `localhost`, `127.0.0.1`, and different ports have separate browser storage. Export a backup before changing them. The server binds only to this computer's loopback address; it is not a phone or public hosting service.
+
+## Personal notes
+
+Choose **Notes → New note**, or **Add → Write a personal note**. Type freely; the first line becomes the title and your changes save automatically. The editor supports headings, bold, italics, lists, checklists, tables and links. Pin notes, add tags, search them, import Markdown, or download a note as Markdown. Article notepads and standalone personal notes share the Notes screen.
+
+Notes need no article, account, network, API key or cloud database. Earlier note versions and deleted work are available in Recovery. An empty draft is saved once you type something.
+
+## Reading and voice
+
+- Import an article link, paste captured page content, or upload a PDF.
+- Highlight passages, add article notes, and resume your reading position.
+- Each item has its own page (**Details** in the library) with its facts, highlights and notepad. Its **Edit** tab changes the title, author, cover, genre, folder, tags and summary.
+- Use **Dictate** in a note, then stop to transcribe into the note; supported audio uploads also work.
+- Recordings stop at two minutes or 1 MB, and uploaded audio must be two minutes or shorter. Audio and transcript copies remain in Recovery on this device for retry/download.
+- Only audio you submit for transcription and content you send to AI go to OpenAI; saving ordinary notes does not send them to OpenAI.
+- Cached articles and notes work offline. OpenAI and new article downloads need the server and internet.
+
+## Protect your library
+
+Use **Settings → Backup and storage → Export everything (JSON)** regularly, or **Back up now** in the sidebar. Export includes articles, highlights, notes, Trash and versions; raw audio must be downloaded separately from Recovery. Import merges data and creates a safety snapshot first. The app retains up to five automatic local snapshots, subject to storage limits.
+
+**Automatic sync is optional.** Sync shares edits and deletions, including Trash. It cannot replace an independent backup. Browser data removal, private browsing cleanup, device loss, or a different browser profile can remove or hide your library. Persistent storage helps against browser eviction but is not a separate backup. Keep exported files outside the browser.
+
+Existing local library data is preserved. Old cloud-only data is not downloaded; import an existing backup if needed. Retired database environment variables are ignored and old device keys are no longer transmitted.
+
+## Third-party services
+
+Paperdesk uses the following services depending on your settings.
+
+- **Optional sync** sends your library over HTTPS to your private backend. The server can read the compressed data. Recordings, device settings and local recovery history stay on the device.
+
+- **Article links:** the server downloads the page you ask it to import (public addresses only, robots.txt obeyed unless `ROBOTS_MODE=ignore`).
+- **Find a free copy (`/api/free-copy`):** when saving a link fails, the server may send the link to **archive.org** (Wayback Machine availability lookup, then the archived page), and a DOI to **Unpaywall** (`api.unpaywall.org`) together with the contact email in `UNPAYWALL_EMAIL`. Without that variable Unpaywall is skipped. If you allow it, a last-resort OpenAI web search sends the title and link to OpenAI.
+- **OpenAI:** only content you send to AI and audio you submit for transcription.
+- **Google Fonts:** the page loads its typefaces from `fonts.googleapis.com` / `fonts.gstatic.com`, so Google sees a request each time fonts are fetched. These files are not cached for offline use (the service worker only handles this site's own files), so offline the app falls back to system fonts. Self-hosting the fonts would fix both, but needs the font files to be downloaded into `public/`; that has not been done.
+
+## Local API protection and usage limits
+
+The built server binds to `127.0.0.1` and accepts only its localhost/loopback Host header. Paid APIs reject cross-origin browser requests; no login or manual secret is required. For public hosting use the separate Railway backend entry and private-access setup in DEPLOYMENT.md; never expose the local-mode server through a public proxy.
+
+Daily OpenAI attempt counters persist in the ignored `.reader-data/usage.json` file. Limits default to 80 Quick, 5 Deeper, 4 web searches and 20 voice attempts per UTC day. Failed provider requests and retries count too. This is a request allowance, not a dollar spending cap. Restarting preserves the counts. Corrupt/unwritable usage storage blocks paid calls instead of resetting limits.
+
+Use one server at a time. If a crash leaves `usage.json.lock`, Paperdesk reclaims it automatically once it is 30 seconds old; servers also wait for in-flight usage writes before shutting down. Keep `usage.json` to preserve today's counts. No notes, recordings or API keys are stored in that usage file.
+
+## Checks
+
+Sync and hosted tests start temporary PostgreSQL clusters on loopback. Install PostgreSQL 15 or later with `pg_config` on PATH and run the tests as a regular user. These tests never connect to your Neon project.
+
+```sh
+npm run check              # typecheck, unit tests, service-worker and Vercel build tests, frontend + backend builds
+npm run test:integration   # built local server
+npm run test:hosted        # built Railway entry
+```
+
+CI (`.github/workflows/ci.yml`) runs these, plus `npm run build:vercel` with a placeholder backend origin and `npm audit --omit=dev --audit-level=high`.
+
+The integration check exercises the actual built local server without a cloud database or a real OpenAI key. Transcription tests mock OpenAI; a real microphone/provider check requires your own key.

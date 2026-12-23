@@ -1,0 +1,39 @@
+/* First paint: put the saved look on <html> before any CSS loads, so the page never flashes the wrong
+   colours. Reads the copy that mirrorAppearance() keeps in localStorage["reader:appearance"]:
+   { mode, look, tones: { pocket, studio, app }, size, leading, width, justify, font, dim }. The app then
+   applies the real settings (applyAppearance). Keep in step with src/reader/appearance.ts. Never throws. */
+(function () {
+  try {
+    var html = document.documentElement;
+    var obj = function (v) { return v && typeof v === "object" && !Array.isArray(v) ? v : {}; };
+    var s = {};
+    try { s = obj(JSON.parse(localStorage.getItem("reader:appearance") || "{}")); } catch (e) {}
+    var reading = /^#\/read\//.test(location.hash);
+    var view = "app";
+    if (reading) view = s.look === "pocket" || s.look === "studio" ? s.look : (window.innerWidth < 640 ? "pocket" : "studio");
+    var mode = s.mode === "light" || s.mode === "dark" || s.mode === "eyesafe" ? s.mode : "light";
+    if (s.mode === "auto") {
+      try { mode = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; } catch (e) {}
+    }
+    var defaults = {
+      app: { light: "white", dark: "night", eyesafe: "amber" },
+      pocket: { light: "white", dark: "black", eyesafe: "amber" },
+      studio: { light: "white", dark: "night", eyesafe: "ember" }
+    };
+    var tones = obj(obj(s.tones)[view]);
+    // Same attributes as applyAppearance(): data-view is "reader" or "app", data-look names the reading look.
+    html.setAttribute("data-view", view === "app" ? "app" : "reader");
+    if (view !== "app") html.setAttribute("data-look", view);
+    html.setAttribute("data-mode", mode);
+    html.setAttribute("data-theme", typeof tones[mode] === "string" ? tones[mode] : defaults[view][mode]);
+    if (reading) {
+      var font = obj(s.font)[view];
+      if (typeof font === "string") html.setAttribute("data-font", font);
+      if (typeof s.leading === "string") html.setAttribute("data-leading", s.leading);
+      if (typeof s.width === "string") html.setAttribute("data-width", s.width);
+      if (typeof s.justify === "boolean") html.setAttribute("data-justify", s.justify ? "on" : "off");
+      if (typeof s.size === "number") html.style.setProperty("--fs", s.size + "px");
+      if (typeof s.dim === "number") html.style.setProperty("--dim", String(s.dim));
+    }
+  } catch (e) { /* the app applies the settings again once it loads */ }
+})();

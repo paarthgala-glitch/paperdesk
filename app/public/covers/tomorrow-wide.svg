@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520">
+  <defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#ffdba1"/><stop offset="1" stop-color="#fa754a"/></linearGradient><filter id="n"><feTurbulence baseFrequency=".7" numOctaves="3"/></filter></defs>
+  <path fill="url(#g)" d="M0 0h900v520H0z"/><circle cx="595" cy="168" r="112" fill="#ee3a18"/>
+  <path fill="#f99c38" d="M0 265Q115 97 304 233T640 205Q784 54 900 145V520H0"/>
+  <path fill="#e0672e" d="M0 112Q206 150 329 284T710 264Q818 214 900 211V520H0"/>
+  <path fill="#b53219" d="M0 203Q87 177 221 279T626 330Q796 312 900 360V520H0"/>
+  <path fill="#4f130f" d="M0 294Q142 250 315 371T742 391Q884 331 900 351V520H0"/>
+  <path fill="#291c21" id="b" d="M213 77q61 8 84 45 31-14 76 1-47-4-77 13-28-42-83-59"/>
+  <use href="#b" transform="translate(151 92) scale(.65)"/><use href="#b" transform="translate(264 -1) scale(.54)"/>
+  <path d="M0 0h900v520H0z" filter="url(#n)" opacity=".22"/>
+</svg>

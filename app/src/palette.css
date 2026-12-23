@@ -1,0 +1,128 @@
+/* Every page colour in the app, in one place: the library screens, Pocket and Studio all read these.
+   The app is a white sheet (--bg) lying on a soft grey-green desk (--nav-bg, which also colours the
+   sidebar), with near-black ink and one blue for the things you press. Dark keeps the same layout with the
+   lights off. Eye safe drops blue altogether: brown ink on linen, or a low ember glow.
+   <html data-theme> picks the page; data-mode gives an unknown name the right family.
+
+   --accent is safe for text on --bg and --surface; --on-accent is the text that goes on top of it.
+   --rule separates, --line outlines things you can press or type in.
+   Backgrounds and inks are repeated in reader/appearance.ts (previews, browser bar); palette.test.ts
+   checks that they match and that text stays readable. */
+
+:root,
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f7f7f5; --surface: #ffffff; --nav-bg: #e3e4dd; --chrome: #edede9; --chip: #eeeeea;
+  --ink: #1a1b19; --muted: #5b5e58; --rule: #e4e4df; --line: #cfd0c9;
+  --accent: #0b69b3; --on-accent: #ffffff; --danger: #b3261e; --ok: #1b7443; --note-mark: #fce678;
+  --kit-bg: #232522; --kit-fg: #f6f6f3; --kit-hover: rgba(255, 255, 255, .14); --kit-sep: rgba(255, 255, 255, .22);
+  --player-bg: #232522; --player-fg: #f6f6f3; --player-dim: #b0b3ab;
+  --lines: rgba(30, 34, 26, .016); --shade: 32, 36, 28;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235b5e58' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+:root[data-theme="white"] { --bg: #ffffff; --note-mark: #fee980; --chrome: #f5f5f2; --chip: #f1f1ee; --ink: #1a1b19; --muted: #60635d; --rule: #e8e8e4; }
+:root[data-theme="cream"] {
+  --bg: #faf4e4; --surface: #fffbf0; --nav-bg: #ebe1c8; --chrome: #f1e8d1; --chip: #f1e8d1;
+  --ink: #2a2417; --muted: #685d47; --rule: #e9dfc6; --line: #d3c6a6;
+  --accent: #1d5f9a; --danger: #a8321a; --ok: #2f6e3a; --note-mark: #f5df72;
+  --lines: rgba(80, 60, 10, .02); --shade: 70, 54, 20;
+}
+
+:root[data-mode="dark"],
+:root[data-theme="night"],
+:root[data-theme="black"],
+:root[data-theme="dusk"],
+:root[data-theme="gray"] {
+  color-scheme: dark;
+  --bg: #131514; --surface: #1b1e1c; --nav-bg: #222624; --chrome: #202422; --chip: #272b29;
+  --ink: #ebebe6; --muted: #a0a59f; --rule: #2c302e; --line: #454a47;
+  --accent: #78b8f3; --on-accent: #071d31; --danger: #ff9b86; --ok: #74d096; --note-mark: #695000;
+  --kit-bg: #ebebe6; --kit-fg: #161816; --kit-hover: rgba(0, 0, 0, .09); --kit-sep: rgba(0, 0, 0, .16);
+  --player-bg: #2a2f2c; --player-fg: #f0f0eb; --player-dim: #abb0aa;
+  --lines: rgba(255, 255, 255, .02); --shade: 0, 0, 0;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23b4b9b2' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+:root[data-theme="black"] { --bg: #0e0f0e; --surface: #191b1a; --chrome: #1c1f1d; --ink: #e6e7e2; --muted: #9ba09a; }
+:root[data-theme="dusk"] {
+  --bg: #1b1d2b; --surface: #262939; --nav-bg: #2a2d40; --chrome: #2a2d40; --chip: #31354a;
+  --ink: #e8e8f3; --muted: #a4a8c0; --rule: #363a50; --line: #4c516d;
+  --accent: #ffb287; --on-accent: #2a1408; --danger: #ff9f94; --ok: #86d3a4; --note-mark: #705500;
+  --player-bg: #353950; --player-fg: #f0f0f8; --player-dim: #b5b9d0;
+}
+:root[data-theme="gray"] {
+  --bg: #3b3e47; --surface: #464a54; --nav-bg: #33363e; --chrome: #30333b; --chip: #505460;
+  --ink: #f1f3f7; --muted: #c3c8d2; --rule: #565b67; --line: #747a88;
+  --accent: #ffd766; --on-accent: #23252b; --danger: #ffb4a3; --ok: #a5e0b5; --note-mark: #886800;
+  --player-bg: #25272e; --player-fg: #f1f3f7; --player-dim: #b9bec9;
+}
+
+/* Eye safe: warm all the way through, no blue anywhere, softer contrast. */
+:root[data-mode="eyesafe"],
+:root[data-theme="amber"] {
+  color-scheme: light;
+  --bg: #f4e8d0; --surface: #fbf3e1; --nav-bg: #e8d8b6; --chrome: #ead9b8; --chip: #ecddbf;
+  --ink: #33280f; --muted: #6b5635; --rule: #e2d0ab; --line: #c9b184;
+  --accent: #8a4810; --on-accent: #fff8ea; --danger: #a02c12; --ok: #56651a; --note-mark: #e9d369;
+  --kit-bg: #382a14; --kit-fg: #fbf0da; --kit-hover: rgba(255, 240, 210, .14); --kit-sep: rgba(255, 240, 210, .22);
+  --player-bg: #382a14; --player-fg: #fbf0da; --player-dim: #cbb086;
+  --lines: rgba(90, 56, 0, .022); --shade: 80, 52, 10;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236b5635' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+:root[data-theme="ember"] {
+  color-scheme: dark;
+  --bg: #1a120a; --surface: #261b10; --nav-bg: #2a1d10; --chrome: #2b1f12; --chip: #352716;
+  --ink: #e9c997; --muted: #b39262; --rule: #3b2b19; --line: #594127;
+  --accent: #f2a43c; --on-accent: #241503; --danger: #ff9466; --ok: #b9b45a; --note-mark: #664d00;
+  --kit-bg: #e9c997; --kit-fg: #1a120a; --kit-hover: rgba(0, 0, 0, .09); --kit-sep: rgba(0, 0, 0, .17);
+  --player-bg: #362716; --player-fg: #eed3a6; --player-dim: #b99a6b;
+  --lines: rgba(255, 200, 120, .02); --shade: 0, 0, 0;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23b39262' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+}
+
+/* Mixed from the page's own colours, so they follow every theme. */
+:root {
+  --card: var(--surface);
+  /* On the desk: the row you are on, and the edge of the sheet. */
+  --nav-on: color-mix(in oklab, var(--ink) 9%, var(--nav-bg));
+  --nav-rule: color-mix(in oklab, var(--ink) 15%, var(--nav-bg));
+  --dots: radial-gradient(circle at 1px 1px, var(--line) .9px, transparent 1.15px) 0 0 / 6px 2px repeat-x;
+  --accent-soft: color-mix(in oklab, var(--accent) 11%, var(--surface));
+  --accent-line: color-mix(in oklab, var(--accent) 38%, var(--surface));
+  --lift-1: 0 1px 2px rgba(var(--shade), .06), 0 1px 1px rgba(var(--shade), .03);
+  --lift-2: 0 16px 40px rgba(var(--shade), .2), 0 2px 8px rgba(var(--shade), .08);
+}
+/* Genre covers (--c). On dark pages the small dots are lifted so deep inks still show; eye safe warms both. */
+.ui, .rd-studio, .rd-pocket { --cover-mix: 0%; --dot-mix: 0%; --cover-warm: #8a5a2b; --dot-to: #ffffff; }
+[data-mode="dark"] :is(.ui, .rd-studio, .rd-pocket) { --dot-mix: 42%; }
+[data-mode="eyesafe"] :is(.ui, .rd-studio, .rd-pocket) { --cover-mix: 58%; --dot-mix: 50%; --dot-to: #a8682a; }
+[data-theme="ember"] :is(.ui, .rd-studio, .rd-pocket) { --dot-to: #e0a050; }
+
+/* Dropdowns: our own arrow, inset from the edge (the browser's sits hard against it). */
+select:not([multiple]):not([size]) {
+  appearance: none; -webkit-appearance: none;
+  background-image: var(--chevron) !important; background-repeat: no-repeat !important;
+  background-position: right 10px center !important; background-size: 16px 16px !important;
+  padding-right: 34px !important; text-overflow: ellipsis; cursor: pointer;
+}
+
+/* ── Colour pickers (ui/ColourChoices.tsx) ── */
+.tone-cards { display: flex; flex-wrap: wrap; gap: 10px; }
+.tone-cards .tone-card { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 7px; font: 500 12px/1 var(--ui-font); color: var(--muted); }
+.tone-page { box-sizing: border-box; display: flex; flex-direction: column; gap: 5px; width: 84px; height: 62px; padding: 9px 11px; border-radius: 10px; box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent); transition: box-shadow .15s; }
+.tone-page b { font: 600 17px/1 var(--read-font); margin-bottom: 1px; }
+.tone-page i { display: block; height: 3px; border-radius: 2px; background: currentColor; opacity: .32; }
+.tone-page i.is-marked { width: 70%; height: 6px; margin: -1px 0; background: var(--mark); opacity: 1; }
+.tone-page i:last-child { width: 82%; }
+.tone-cards .tone-card:hover .tone-page { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent); }
+.tone-cards .tone-card[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.tone-cards .tone-card[aria-pressed="true"] .tone-page { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.tone-cards .tone-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 10px; }
+
+.hl-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.hl-picks .pick { all: unset; box-sizing: border-box; cursor: pointer; position: relative; display: flex; align-items: center; height: 44px; padding: 0 9px; border-radius: 11px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--rule); transition: box-shadow .15s; }
+.hl-picks .pick:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+.hl-picks .pick span { padding: 2px 5px; background: var(--hl); color: var(--ink); font: 500 14px/1.35 var(--read-font); white-space: nowrap; }
+.hl-picks .pick[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.hl-picks .pick b { position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font: 600 11px/18px var(--ui-font); text-align: center; }
+.hl-picks .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hl-picks-note { margin: 10px 0 0; font: 13px/1.4 var(--ui-font); color: var(--muted); }
