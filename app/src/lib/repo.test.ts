@@ -1,5 +1,4 @@
 import "fake-indexeddb/auto";
-import kit from "../../../prototypes/kit.js?raw";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { db, dbNameFor, isQuotaError, mapStorageError, onLocalWrite, QUOTA_MESSAGE, setCurrentUser } from "./db";
 import {
@@ -153,10 +152,8 @@ describe("settings", () => {
     expect(await getSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
-  it("uses the prototype's default colour menu", () => {
-    const m = kit.match(/c\.filter\(\(id\) => COLORS\.some\(\(x\) => x\[0\] === id\)\) : (\[[^\]]+\])/);
-    expect(m).not.toBeNull();
-    expect(DEFAULT_SETTINGS.colors).toEqual(JSON.parse(m![1]));
+  it("preserves the original highlight colours and their menu order", async () => {
+    expect((await getSettings()).colors).toEqual(["yellow", "mint", "blue", "pink", "purple"]);
   });
 
   it("merges patches, nested page colours and fonts one field at a time", async () => {
