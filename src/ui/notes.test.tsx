@@ -1,0 +1,333 @@
+// @vitest-environment jsdom
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// The notes functions and the live query are the real ones (on fake-indexeddb); the rest of deps is stubbed.
+vi.mock("./deps", async () => {
+  const repo = await import("../lib/repo");
+  return {
+    ...(await import("./test-utils")).makeDeps(),
+    listNotes: repo.listNotes, getNote: repo.getNote, newNote: repo.newNote, saveNote: repo.saveNote,
+    pinNote: repo.pinNote, removeNote: repo.removeNote, restoreNote: repo.restoreNote,
+    useLive: (await import("../lib/useLive")).useLive,
+  };
+});
+// Tiptap needs a real browser's layout, so the editor is replaced by a plain text box that saves the same
+// way (title from the first line, the note's JSON, its text).
+vi.mock("./NotesEditor", async () => {
+  const { useImperativeHandle, useRef } = await import("react");
+  const { saveNote } = await import("../lib/repo");
+  const toDoc = (text: string) => ({ type: "doc", content: text.split("\n").map((l) => ({ type: "paragraph", content: l ? [{ type: "text", text: l }] : [] })) });
+  return {
+    whenSaved: async () => {},
+    NotesEditor(props: { note: { id: string; text: string }; fresh?: boolean; handle?: unknown; onStatus?: (s: string) => void; onWords?: (n: number) => void }) {
+      const text = useRef(props.note.text);
+      useImperativeHandle(props.handle as never, () => ({
+        flush: async () => {},
+        current: () => ({ doc: toDoc(text.current), text: text.current, title: text.current.split("\n")[0], empty: !text.current.trim() }),
+      }));
+      return (
+        <textarea
+          aria-label="Note"
+          data-fresh={props.fresh ? "yes" : "no"}
+          defaultValue={props.note.text}
+          onChange={async (e) => {
+            text.current = e.target.value;
+            await saveNote({ id: props.note.id, title: text.current.split("\n")[0], doc: toDoc(text.current), text: text.current }, { empty: !text.current.trim() });
+            props.onStatus?.("saved");
+          }}
+        />
+      );
+    },
+  };
+});
+import { act } from "react";
+import { db, setCurrentUser } from "../lib/db";
+import { listNotes, saveNote } from "../lib/repo";
+import Notes, { allTags, filterNotes, parseTags, sortNotes, whenEdited } from "./Notes";
+import { filterHighlights, noteFromHighlights } from "./NotesHighlights";
+import * as deps from "./deps";
+import { docToMarkdown } from "../lib/notesMarkdown";
+import type { Highlight } from "../lib/types";
+import { cleanHref } from "../lib/notesMarkdown";
+import { useRoute } from "./router";
+import { byText, cleanup, click, flush, makeDoc, makeNote, render, submit, type } from "./test-utils";
+
+function Screen() {
+  return <div className="ui"><Notes route={useRoute()} /></div>;
+}
+async function go(hash: string) {
+  await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")); });
+  await settle();
+}
+/** Let the database, the live query and React catch up. */
+async function settle() {
+  for (let i = 0; i < 4; i++) { await act(async () => { await new Promise((r) => setTimeout(r, 8)); }); }
+  await flush();
+}
+const para = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+const store = (id: string, ...lines: string[]) => saveNote({ id, title: lines[0], doc: { type: "doc", content: lines.map(para) }, text: lines.join("\n") });
+
+let n = 0;
+beforeEach(() => { setCurrentUser(`notes-ui-${Date.now()}-${n++}`); location.hash = "#/notes"; });
+afterEach(() => { cleanup(); location.hash = ""; vi.restoreAllMocks(); });
+
+describe("the Notes screen", () => {
+  it("creates a personal note from the Add screen link and keeps it after reopening", async () => {
+    location.hash = "#/notes?new=1";
+    const el = await render(<Screen />);
+    await settle();
+    expect(location.hash).toMatch(/^#\/notes\/[0-9a-f-]{36}$/);
+    const id = decodeURIComponent(location.hash.slice("#/notes/".length));
+    await type(el.querySelector("textarea")!, "My personal ideas\nWrite something for myself.");
+    await settle();
+    expect((await listNotes())[0]).toMatchObject({ id, docId: "", title: "My personal ideas" });
+    cleanup();
+    const reopened = await render(<Screen />);
+    await settle();
+    expect(reopened.querySelector("textarea")!.value).toContain("Write something for myself.");
+  });
+
+  it("empty state → new note → typed → in the list → opened again", async () => {
+    const el = await render(<Screen />);
+    await settle();
+    expect(el.textContent).toContain("No notes yet");
+    expect(el.querySelector('input[type="search"]')).toBeNull();
+
+    await click(byText(el, "button", "Write your first note"));
+    await settle();
+    expect(location.hash).toMatch(/^#\/notes\/[0-9a-f-]{36}$/);
+    const id = decodeURIComponent(location.hash.slice("#/notes/".length));
+    const box = el.querySelector("textarea")!;
+    expect(box.dataset.fresh).toBe("yes");
+    // Nothing typed yet: nothing stored.
+    expect(await db().notes.count()).toBe(0);
+
+    await type(box, "zz test shopping\nmilk and bread");
+    await settle();
+    expect((await listNotes()).map((x) => x.title)).toEqual(["zz test shopping"]);
+    expect(el.querySelector(".note-status")?.textContent).toContain("Saved");
+
+    await go("#/notes");
+    expect(el.querySelector("textarea")).toBeNull();
+    const row = el.querySelector<HTMLAnchorElement>("a.note-row")!;
+    expect(row.querySelector(".note-row-title")?.textContent).toBe("zz test shopping");
+    expect(row.querySelector(".note-row-text")?.textContent).toBe("milk and bread");
+    expect(row.getAttribute("href")).toBe(`#/notes/${id}`);
+    expect(el.textContent).not.toContain("No notes yet");
+
+    await go(row.getAttribute("href")!);
+    const again = el.querySelector("textarea")!;
+    expect(again.value).toBe("zz test shopping\nmilk and bread");
+    // What is stored wins over the unsaved draft the note started as.
+    expect(again.dataset.fresh).toBe("no");
+    expect(el.querySelector('a.note-row[aria-current="true"]')).not.toBeNull();
+  });
+
+  it("lists pinned notes first, then the last edited, and searches title and text", async () => {
+    await store("a", "Alpha", "about apples");
+    await new Promise((r) => setTimeout(r, 3));
+    await store("b", "Beta", "about pears");
+    await new Promise((r) => setTimeout(r, 3));
+    await store("c", "Gamma", "more apples");
+    const el = await render(<Screen />);
+    await settle();
+    const titles = () => [...el.querySelectorAll(".note-row-title")].map((x) => x.textContent);
+    expect(titles()).toEqual(["Gamma", "Beta", "Alpha"]);
+
+    await go("#/notes/a");
+    await click(el.querySelector('button[aria-label="Pin this note"]'));
+    await settle();
+    expect(titles()).toEqual(["Alpha", "Gamma", "Beta"]);
+    expect(el.querySelector('button[aria-label="Unpin this note"]')?.getAttribute("aria-pressed")).toBe("true");
+
+    await type(el.querySelector('input[type="search"]'), "APPLES");
+    await settle();
+    expect(titles()).toEqual(["Alpha", "Gamma"]);
+    await type(el.querySelector('input[type="search"]'), "nothing like this");
+    await settle();
+    expect(el.textContent).toContain("Nothing matches");
+  });
+
+  it("deletes with Undo, and copies or downloads the note as Markdown", async () => {
+    await store("k", "Keep me", "a line");
+    const writeText = vi.fn(async (_s: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const el = await render(<Screen />);
+    await go("#/notes/k");
+
+    await click(el.querySelector('button[aria-label="More for this note"]'));
+    await click(byText(el, '[role="menuitem"]', "Copy as Markdown"));
+    expect(writeText).toHaveBeenCalledWith("Keep me\n\na line\n");
+
+    await click(el.querySelector('button[aria-label="More for this note"]'));
+    await click(byText(el, '[role="menuitem"]', "Delete note"));
+    await settle();
+    expect(location.hash).toBe("#/notes");
+    expect(await listNotes()).toEqual([]);
+    expect(el.textContent).toContain("No notes yet");
+    expect(el.querySelector(".note-undo")?.textContent).toContain("Deleted “Keep me”");
+
+    await click(byText(el, ".note-undo button", "Undo"));
+    await settle();
+    expect((await listNotes()).map((x) => x.title)).toEqual(["Keep me"]);
+    expect(location.hash).toBe("#/notes/k");
+    expect(el.querySelector("textarea")?.value).toBe("Keep me\na line");
+  });
+
+  it("says so when the note in the address isn't there", async () => {
+    const el = await render(<Screen />);
+    await go("#/notes/gone");
+    expect(el.textContent).toContain("That note isn’t here any more");
+  });
+});
+
+const hl = (over: Partial<Highlight> = {}): Highlight => ({ id: "h1", docId: "d1", color: "yellow", note: "", start: 0, end: 5, text: "words", prefix: "", suffix: "", created: 1, updatedAt: 1, deleted: false, ...over });
+
+describe("tags, article notepads and the Highlights view", () => {
+  it("adds and removes tags, filters by tag, and finds notes by tag", async () => {
+    await store("t1", "Groceries", "milk");
+    await new Promise((r) => setTimeout(r, 3));
+    await store("t2", "Trip", "passport");
+    const el = await render(<Screen />);
+    await go("#/notes/t1");
+    await click(byText(el, ".note-tags button", "Add tags"));
+    await type(el.querySelector('.note-tags input'), "home, Weekly ,home");
+    await submit(el.querySelector(".note-tag-add"));
+    await settle();
+    expect((await listNotes()).find((x) => x.id === "t1")?.tags).toEqual(["home", "Weekly"]);
+    expect([...el.querySelectorAll(".note-tags .note-tag")].map((t) => t.textContent)).toEqual(["home", "Weekly"]);
+    expect(el.querySelector('a.note-row[href="#/notes/t1"] .note-row-tags')?.textContent).toBe("homeWeekly");
+
+    await go("#/notes");
+    await click(byText(el, ".note-tag-filter .chip", "home"));
+    await settle();
+    expect([...el.querySelectorAll(".note-row-title")].map((x) => x.textContent)).toEqual(["Groceries"]);
+    await click(byText(el, ".note-tag-filter .chip", "home"));
+    await type(el.querySelector('input[type="search"]'), "weekly");
+    await settle();
+    expect([...el.querySelectorAll(".note-row-title")].map((x) => x.textContent)).toEqual(["Groceries"]);
+
+    await go("#/notes/t1");
+    await click(el.querySelector('button[aria-label="Remove the tag home"]'));
+    await settle();
+    expect((await listNotes()).find((x) => x.id === "t1")?.tags).toEqual(["Weekly"]);
+  });
+
+  it("lists article notepads under From articles, with the article's title and a link, and searches the title", async () => {
+    vi.mocked(deps.getDoc).mockImplementation((async (id: string) => (id === "d1" ? makeDoc({ id: "d1", title: "Why we sleep" }) : undefined)) as never);
+    await store("s1", "My own", "thoughts");
+    await saveNote({ id: "a1", title: "Reading notes", doc: { type: "doc", content: [para("Reading notes")] }, text: "Reading notes", docId: "d1" });
+    const el = await render(<Screen />);
+    await settle();
+    expect([...el.querySelectorAll(".note-section")].map((x) => x.textContent)).toEqual(["Notes", "From articles"]);
+    const art = el.querySelector<HTMLAnchorElement>(".note-row-article")!;
+    expect(art.textContent).toBe("Why we sleep");
+    expect(art.getAttribute("href")).toBe("#/read/d1");
+
+    await type(el.querySelector('input[type="search"]'), "sleep");
+    await settle();
+    expect([...el.querySelectorAll(".note-row-title")].map((x) => x.textContent)).toEqual(["Reading notes"]);
+
+    await go("#/notes/a1");
+    expect(el.querySelector(".note-article a")?.getAttribute("href")).toBe("#/read/d1");
+    expect(el.querySelector(".note-article")?.textContent).toContain("Why we sleep");
+  });
+
+  it("shows every highlight, filters by colour and article, and makes a note of quote cards from a selection", async () => {
+    vi.mocked(deps.listDocs).mockResolvedValue([makeDoc({ id: "d1", title: "First article" }), makeDoc({ id: "d2", title: "Second article" })]);
+    vi.mocked(deps.allHighlights).mockResolvedValue([
+      hl({ id: "x", docId: "d1", text: "Later bit", start: 40, created: 3 }),
+      hl({ id: "y", docId: "d1", text: "Early bit", start: 2, color: "mint", note: "good", created: 2 }),
+      hl({ id: "z", docId: "d2", text: "Other one", created: 1, color: "blue" }),
+    ] as never);
+    const el = await render(<Screen />);
+    await go("#/notes?view=highlights");
+    const texts = () => [...el.querySelectorAll(".hl-row blockquote")].map((x) => x.textContent);
+    expect(texts()).toEqual(["Later bit", "Early bit", "Other one"]);
+    await click(byText(el, ".hl-colors .chip", "Mint"));
+    expect(texts()).toEqual(["Early bit"]);
+    await click(byText(el, ".hl-colors .chip", "All colours"));
+    const pick = el.querySelector<HTMLSelectElement>(".hl-article")!;
+    await act(async () => { pick.value = "d1"; pick.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+    expect(texts()).toEqual(["Early bit", "Later bit"]);
+    expect(el.querySelector(".hl-row a")?.getAttribute("href")).toBe("#/read/d1?h=y");
+
+    await click(byText(el, "button", "Select all shown"));
+    expect(el.querySelector(".hl-bar")?.textContent).toContain("2 selected");
+    await click(byText(el, ".hl-bar button", "Make a note from these"));
+    await settle();
+    const made = (await listNotes())[0];
+    expect(location.hash).toBe(`#/notes/${made.id}`);
+    expect(made.title).toBe("Notes on First article");
+    expect(made.quotes).toEqual(["y", "x"]);
+    expect(docToMarkdown(made.doc)).toContain('> Early bit\n>\n> *Note:* good\n>\n> — First article [↗](#/read/d1?h=y "mint")');
+  });
+
+  it("Ask this note sends the note to the AI and shows the answer", async () => {
+    vi.mocked(deps.askAi).mockImplementation((async (_req: unknown, onText?: (s: string) => void) => { onText?.("It says"); return { text: "It says **milk**.", sources: [], engine: "openai", modelName: "GPT-6 Luna" }; }) as never);
+    await store("q1", "Groceries", "milk");
+    const el = await render(<Screen />);
+    await go("#/notes/q1");
+    await click(el.querySelector('button[aria-label="Ask this note"]'));
+    const panel = el.querySelector('aside[aria-label="Ask this note"]')!;
+    await click(panel.querySelector('[aria-label^="Select model"]'));
+    await click(byText(panel, "button", "GPT-6.2 Sol"));
+    await click(panel.querySelector('[aria-label^="Thinking effort"]'));
+    await type(panel.querySelector("textarea"), "What do I need?");
+    await submit(panel.querySelector("form"));
+    await settle();
+    const [req] = vi.mocked(deps.askAi).mock.calls[0] as unknown as [{ task: string; prompt: string; context: { label: string; text: string }[] }];
+    expect(req).toMatchObject({ task: "ask-note", modelId: "gpt-6.2-sol", effort: "low" });
+    expect(req.prompt).toContain("What do I need?");
+    expect(req.context[0].text).toContain("milk");
+    expect(panel.querySelector(".note-ask-msg.assistant strong")?.textContent).toBe("milk");
+  });
+
+  it("hides AI when it is switched off", async () => {
+    vi.mocked(deps.useAiSettings).mockReturnValue({ enabled: false, engine: "openai", model: "quick", effort: "auto", country: "", available: true });
+    await store("q2", "Plain", "note");
+    const el = await render(<Screen />);
+    await go("#/notes/q2");
+    expect(el.querySelector('button[aria-label="Ask this note"]')).toBeNull();
+    vi.mocked(deps.useAiSettings).mockReset();
+  });
+});
+
+describe("notes helpers", () => {
+  it("tags and highlight helpers", () => {
+    expect(parseTags(" #a, b ,a,, c d ")).toEqual(["a", "b", "c d"]);
+    expect(allTags([makeNote({ tags: ["x", "y"] }), makeNote({ tags: ["y"] })])).toEqual([{ tag: "y", n: 2 }, { tag: "x", n: 1 }]);
+    const n1 = makeNote({ id: "1", title: "One", text: "One", tags: ["Work"], docId: "d" });
+    expect(filterNotes([n1], "", { tag: "work" })).toHaveLength(1);
+    expect(filterNotes([n1], "sleep", { articleTitle: () => "Sleep book" })).toHaveLength(1);
+    const rows = [{ h: hl({ id: "a", color: "green", start: 9, created: 1 }), title: "T", docGone: false }, { h: hl({ id: "b", start: 1, created: 2 }), title: "T", docGone: false }];
+    expect(filterHighlights(rows, { color: "mint", docId: "", q: "" }).map((r) => r.h.id)).toEqual(["a"]);
+    expect(filterHighlights(rows, { color: "", docId: "d1", q: "" }).map((r) => r.h.id)).toEqual(["b", "a"]);
+    expect(noteFromHighlights([...rows, { h: hl({ id: "c", docId: "d2" }), title: "U", docGone: false }]).title).toBe("Highlights from 2 articles");
+  });
+
+  it("sorts, filters and dates", () => {
+    const a = makeNote({ id: "a", title: "A", text: "A\nfoo", updatedAt: 1 });
+    const b = makeNote({ id: "b", title: "B", text: "B\nbar", updatedAt: 3 });
+    const c = makeNote({ id: "c", title: "C", text: "C\nfoo bar", updatedAt: 2, pinned: true });
+    expect(sortNotes([a, b, c]).map((x) => x.id)).toEqual(["c", "b", "a"]);
+    expect(filterNotes([a, b, c], " FOO ").map((x) => x.id)).toEqual(["a", "c"]);
+    expect(filterNotes([a, b, c], "foo bar").map((x) => x.id)).toEqual(["c"]);
+    expect(filterNotes([a, b, c], "  ")).toHaveLength(3);
+    const now = new Date(2026, 10, 10, 15, 0).getTime();
+    expect(whenEdited(0, now)).toBe("");
+    expect(whenEdited(new Date(2026, 10, 9, 23, 0).getTime(), now)).toBe("Yesterday");
+    expect(whenEdited(new Date(2026, 10, 10, 9, 5).getTime(), now)).toMatch(/9[:.]05/);
+    expect(whenEdited(new Date(2025, 2, 4).getTime(), now)).toContain("2025");
+  });
+  it("only lets web and mail links through", () => {
+    expect(cleanHref(" example.com/a ")).toBe("https://example.com/a");
+    expect(cleanHref("http://x.test")).toBe("http://x.test");
+    expect(cleanHref("someone@example.com")).toBe("mailto:someone@example.com");
+    expect(cleanHref("localhost:5173/x")).toBe("https://localhost:5173/x");
+    expect(cleanHref("javascript:alert(1)")).toBe("");
+    expect(cleanHref("file:///etc/passwd")).toBe("");
+    expect(cleanHref("")).toBe("");
+  });
+});

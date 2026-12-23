@@ -1,0 +1,132 @@
+import { handleSync } from "./librarySync";
+import { overview } from "./aiAccount";
+import { handleAi, handleAiUsage, readJson } from "./ai";
+import { AiHttpError } from "./aiErrors";
+import { checkAuthConfig, requireUser } from "./auth";
+import { FetchError, type ServerErrorCode } from "./errors";
+import { fetchPage } from "./fetchPage";
+import { handleFreeCopy } from "./freeCopy";
+import { handleTranscription } from "./transcribe";
+
+export const VERSION = "0.1.0";
+
+/** Minimal local types for the Worker runtime (no @cloudflare/workers-types). */
+export interface Env {
+  LOCAL_ONLY?: string;
+  READER_USAGE_FILE?: string;
+  NEON_DATABASE_URL?: string;
+  READER_SYNC_ORIGIN?: string;
+  READER_ACCESS_KEY?: string;
+  REQUIRE_AUTH?: string;
+  /** "obey" (default) or "ignore". */
+  ROBOTS_MODE?: string;
+  /** AI (step 2): the OpenAI key as a Worker secret; without it every AI call answers "not-set-up". */
+  OPENAI_API_KEY?: string;
+  OPENAI_TRANSCRIPTION_MODEL?: string;
+  VOICE_LIMIT?: string;
+  /** A project contact address for Unpaywall (never a personal email). Unset = skip Unpaywall. */
+  UNPAYWALL_EMAIL?: string;
+  /** Daily limits per person, "quick,deeper,web" (default "80,5,4"). */
+  AI_LIMITS?: string;
+  ASSETS?: { fetch(request: Request): Promise<Response> };
+}
+
+export interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException?(): void;
+}
+
+function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store", ...extra },
+  });
+}
+
+function errorJson(code: ServerErrorCode, error: string, status: number, extra?: Record<string, string>): Response {
+  return json({ error, code }, status, extra);
+}
+
+const methodNotAllowed = (allow: string) =>
+  errorJson("bad-url", "That method isn't supported here.", 405, { allow });
+
+async function handleFetch(request: Request, env: Env): Promise<Response> {
+  await requireUser(request, env);
+  const target = new URL(request.url).searchParams.get("url")?.trim() ?? "";
+  if (!target) throw new FetchError("bad-url", "Add a link to fetch.");
+  const obeyRobots = (env.ROBOTS_MODE ?? "").trim().toLowerCase() !== "ignore";
+  const page = await fetchPage(target, { obeyRobots });
+  return json(page);
+}
+
+export async function handleRequest(request: Request, env: Env = {}): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  if (pathname !== "/api" && !pathname.startsWith("/api/")) {
+    if (env.ASSETS) return env.ASSETS.fetch(request);
+    return errorJson("bad-url", "Not found.", 404);
+  }
+  try {
+    checkAuthConfig(env);
+    if (pathname === "/api/health") {
+      if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET, HEAD");
+      return json({ ok: true, version: VERSION });
+    }
+    if (pathname === "/api/access") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      await requireUser(request, env);
+      return json({ available: true, mode: env.LOCAL_ONLY === "true" ? "local" : "private" });
+    }
+    if (pathname === "/api/sync") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await handleSync(request, env);
+    }
+    if (pathname === "/api/library") {
+      if (request.method !== "GET" && request.method !== "POST") return methodNotAllowed("GET, POST");
+      return json({ available: false, localOnly: true, error: "This legacy endpoint has been retired. Use Settings to configure sync." }, 410);
+    }
+    if (pathname === "/api/transcribe") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await handleTranscription(request, env);
+    }
+    if (pathname === "/api/fetch") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return await handleFetch(request, env);
+    }
+    if (pathname === "/api/ai") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await handleAi(request, env);
+    }
+    if (pathname === "/api/ai/settings") {
+      await requireUser(request, env);
+      if (request.method === "GET") return json(await overview(env));
+      if (request.method !== "POST") return methodNotAllowed("GET, POST");
+      if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
+        throw new AiHttpError("bad-request", "Send AI preferences as JSON.");
+      const prefs = await readJson(request);
+      return json(await overview(env, prefs));
+    }
+    if (pathname === "/api/ai/usage") {
+      if (request.method !== "GET") return methodNotAllowed("GET");
+      return await handleAiUsage(request, env);
+    }
+    if (pathname === "/api/free-copy") {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await handleFreeCopy(request, env);
+    }
+    return errorJson("bad-url", "There's no such API route.", 404);
+  } catch (e) {
+    if (e instanceof AiHttpError) return json({ error: e.message, code: e.code }, e.status);
+    if (e instanceof FetchError) return errorJson(e.code, e.message, e.status);
+    console.error("api error", e);
+    if (pathname.startsWith("/api/ai") || pathname === "/api/free-copy" || pathname === "/api/transcribe") {
+      return json({ error: "The AI request failed because of a problem on the server. Try again.", code: "server" }, 502);
+    }
+    return errorJson("network", "Couldn't fetch that page because of a problem on the server.", 502);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env, _ctx?: ExecutionContext): Promise<Response> {
+    return handleRequest(request, env ?? {});
+  },
+};

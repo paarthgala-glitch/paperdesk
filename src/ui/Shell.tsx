@@ -1,0 +1,153 @@
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ago, backupDue, downloadBackup, useLastExport } from "./backup";
+import { docFolders, useLive } from "./deps";
+import { messageFor } from "./errors";
+import { countItems, FolderSide, UNFILED, useFolderActions, useFolders } from "./Folders";
+import { Icon } from "./icons";
+import { KEYS, prefs } from "./prefs";
+import { hrefFor, type Route, type RouteName } from "./router";
+import { toast } from "./toast";
+import { WorkspaceStatus } from "./WorkspaceStatus";
+import { NO_FOLDER } from "../lib/folders";
+
+type Tab = { name: RouteName; href: string; label: string; icon: string };
+const FEED: Tab = { name: "home", href: hrefFor.home(), label: "Home", icon: "home" };
+const LIBRARY: Tab = { name: "library", href: hrefFor.library(), label: "Library", icon: "inbox" };
+const SEARCH: Tab = { name: "library", href: hrefFor.library({ search: "1" }), label: "Explore", icon: "search" };
+const ADD: Tab = { name: "add", href: hrefFor.add(), label: "Add", icon: "plus" };
+const NOTES: Tab = { name: "notes", href: hrefFor.notes(), label: "Notes", icon: "note" };
+const HIGHLIGHTS: Tab = { name: "notes", href: hrefFor.notes() + "?view=highlights", label: "Highlights", icon: "marker" };
+const SETTINGS: Tab = { name: "settings", href: hrefFor.settings(), label: "Settings", icon: "settings" };
+const RECOVERY: Tab = { name: "recovery", href: hrefFor.recovery(), label: "Recovery", icon: "history" };
+
+/** Which tab a screen belongs to: Capture is a way to add, and an item's page is part of the library. */
+const HOME: Partial<Record<RouteName, RouteName>> = { capture: "add", item: "library", login: "library" };
+
+const wideQuery = typeof matchMedia === "function" ? matchMedia("(min-width: 1000px)") : null;
+const watchWide = (on: () => void) => { wideQuery?.addEventListener("change", on); return () => wideQuery?.removeEventListener("change", on); };
+/** Room for the full sidebar? */
+const useWide = () => useSyncExternalStore(watchWide, () => (wideQuery ? wideQuery.matches : true));
+
+/** The frame around every screen but the reader: a full sidebar when there is room, a slim rail when there
+ *  isn't (or when it's folded), and tabs along the bottom on phones (that last switch is in CSS). */
+export function Shell({ route, children }: { route: Route; children: ReactNode }) {
+  const wide = useWide();
+  const [folded, setFolded] = useState(() => prefs.get(KEYS.sideFolded) !== "0");
+  const slim = !wide || folded;
+  const fold = (v: boolean) => { setFolded(v); prefs.set(KEYS.sideFolded, v ? "1" : "0"); };
+  const active = HOME[route.name] || route.name;
+  const highlights = active === "notes" && !route.id && route.params.get("view") === "highlights";
+  const search = active === "library" && route.params.has("search");
+  const tab = (t: Tab) => (
+    <a key={t.href} className={`tab tab-${t.icon}`} href={t.href} title={t.label} aria-current={active === t.name && highlights === (t === HIGHLIGHTS) && search === (t === SEARCH) ? "page" : undefined}>
+      <Icon name={t.icon} />
+      <span>{t.label}</span>
+    </a>
+  );
+  return (
+    <div className={`shell${slim ? " slim" : ""}`}>
+      {slim ? (
+        <nav className="nav" aria-label="Main">
+          <a className="brand" href={hrefFor.home()} aria-label="Paperdesk"><Mark /></a>
+          {[FEED, LIBRARY, NOTES, HIGHLIGHTS, RECOVERY, SEARCH].map(tab)}
+          <CreateMenu />
+          <a className="rail-profile" href={hrefFor.settings()} aria-label="Settings" title="Settings" aria-current={active === "settings" ? "page" : undefined}>P</a>
+          {wide && <button className="rail-expand" type="button" aria-label="Show the sidebar" title="Show the sidebar" onClick={() => fold(false)}><Icon name="lines" /></button>}
+        </nav>
+      ) : <Sidebar route={route} tab={tab} onFold={() => fold(true)} />}
+      <div className="content">{children}{slim && route.name === "library" && <WorkspaceStatus />}</div>
+    </div>
+  );
+}
+
+function Mark() {
+  return <img className="mark" src="/icons/margin-note.svg" width="32" height="32" alt="" />;
+}
+
+function CreateMenu() {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setOpen(false); trigger.current?.focus(); }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return <div className="rail-create" ref={box}>
+    <button type="button" ref={trigger} aria-expanded={open} aria-label="Create" title="Create" onClick={() => setOpen(!open)}><Icon name="plus" /></button>
+    {open && <div className="menu" onClick={() => setOpen(false)}>
+      <a href={hrefFor.notes() + "?new=1"}><Icon name="note" />Note</a>
+      <a href={hrefFor.add()}><Icon name="book" />Article</a>
+      <a href={hrefFor.add("paste")}><Icon name="clipboard" />Paste text</a>
+      <a href={hrefFor.add("pdf")}><Icon name="upload" />Upload PDF</a>
+    </div>}
+  </div>;
+}
+
+function Sidebar({ route, tab, onFold }: { route: Route; tab: (t: Tab) => ReactNode; onFold: () => void }) {
+  const { folders, tree } = useFolders();
+  const places = useLive(() => docFolders().catch(() => []), [], []);
+  const counts = useMemo(() => countItems(tree, places), [tree, places]);
+  const [foldPreference, setFoldPreference] = useState(() => prefs.get(KEYS.foldersHidden));
+  const hidden = foldPreference === "1" || (!foldPreference && !folders.length);
+  // In the library: the folder on screen. On an item's page: the folder it was opened from.
+  const asked = route.params.get("folder") || "";
+  const inLibrary = route.name === "library" || route.name === "item" || route.name === "login";
+  const current = inLibrary ? (asked === UNFILED || tree.byId.has(asked) ? asked : "") : null;
+  const actions = useFolderActions({ folders, tree, counts, current: route.name === "library" && current ? current : "" });
+  const toggle = () => { setFoldPreference(hidden ? "0" : "1"); prefs.set(KEYS.foldersHidden, hidden ? "0" : "1"); };
+  return (
+    <>
+      <nav className="nav" aria-label="Main">
+        <div className="nav-top">
+          <a className="brand" href={hrefFor.home()}><Mark /><span>Paperdesk</span></a>
+          <button className="btn ghost icon nav-fold" type="button" aria-label="Fold the sidebar" title="Fold the sidebar" onClick={onFold}><Icon name="arrow" /></button>
+        </div>
+        <div className="nav-scroll">
+          <div className="nav-group">
+            {tab(FEED)}
+            <div className="nav-head">
+              {tab(LIBRARY)}
+              <button className={`caret${hidden ? "" : " open"}`} type="button" aria-expanded={!hidden} aria-label={hidden ? "Show folders" : "Hide folders"} onClick={toggle}><Icon name="chevron" /></button>
+            </div>
+            {!hidden && <FolderSide tree={tree} counts={counts} total={places.length} current={current} onAction={actions.act}
+              onNew={() => actions.open({ kind: "new", parentId: NO_FOLDER })} onDropDocs={actions.drop} />}
+          </div>
+          <div className="nav-group">{tab(NOTES)}{tab(HIGHLIGHTS)}{tab(SEARCH)}{tab(ADD)}</div>
+          <div className="nav-group">{tab(SETTINGS)}{tab(RECOVERY)}</div>
+        </div>
+        <BackupCard />
+      </nav>
+      {/* Outside the nav, whose stacking order would put a dialog under the page. */}
+      {actions.dialogs}
+    </>
+  );
+}
+
+/** Where the library lives and when it was last saved to a file, with the button that does it. */
+function BackupCard() {
+  const last = useLastExport();
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try { await downloadBackup(); } catch (e) { toast(messageFor(e), true); } finally { setBusy(false); }
+  };
+  const fresh = last > 0 && !backupDue(last, last, 0);
+  return (
+    <section className="nav-card" aria-label="Backup">
+      <WorkspaceStatus compact />
+      <p>{last ? `Last backup ${ago(last)}.` : "No backup yet."} <a href="#/settings?section=backup">Backup settings</a></p>
+      <button className={`btn wide${fresh ? " ghost" : ""}`} type="button" disabled={busy} onClick={() => void save()}>{busy ? "Preparing…" : "Back up now"}</button>
+    </section>
+  );
+}

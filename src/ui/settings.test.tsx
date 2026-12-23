@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("./deps", async () => (await import("./test-utils")).makeDeps());
+import { act } from "react";
+import * as deps from "./deps";
+import { counted, Settings } from "./Settings";
+import { parseHash } from "./router";
+import { KEYS } from "./prefs";
+import { toggleColor } from "../lib/palette";
+import { defaultPreferences } from "../lib/aiCatalog";
+import { byText, cleanup, click, render, SETTINGS, type as enter } from "./test-utils";
+
+beforeEach(() => {
+  localStorage.clear();
+  URL.createObjectURL = vi.fn(() => "blob:x");
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.resetAllMocks(); });
+
+describe("Settings", () => {
+  it("exports everything as a JSON download and remembers when", async () => {
+    const clicks: HTMLAnchorElement[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicks.push(this); });
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    await click(byText(el, "button", "Export everything (JSON)"));
+    expect(deps.exportAll).toHaveBeenCalledTimes(1);
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(clicks).toHaveLength(1);
+    expect(clicks[0].download).toMatch(/^paperdesk-backup-\d{4}-\d\d-\d\d\.json$/);
+    expect(Number(localStorage.getItem(KEYS.lastExport))).toBeGreaterThan(0);
+    expect(el.textContent).toContain("Last full backup: just now");
+
+    await click(byText(el, "button", "Export notes (Markdown)"));
+    expect(deps.exportNotesMarkdown).toHaveBeenCalledTimes(1);
+    expect(clicks[1].download).toMatch(/^paperdesk-notes-.*\.md$/);
+  });
+
+  it("imports a backup and a prototype export", async () => {
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    const inputs = el.querySelectorAll<HTMLInputElement>('input[type="file"]');
+    const file = new File(["{}"], "b.json", { type: "application/json" });
+    for (const input of inputs) {
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+    expect(deps.importAll).toHaveBeenCalledWith(file);
+    expect(deps.importPrototype).toHaveBeenCalledWith(file);
+  });
+
+  it("shows one group of sections at a time, and a section's link opens its group", async () => {
+    const shown = (el: HTMLElement) => [...el.querySelectorAll(".set")].filter((s) => !s.closest("[hidden]")).map((s) => s.id);
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    expect(shown(el)).toEqual(["appearance", "colours"]);
+    expect(el.querySelector('.tabs [aria-current="page"]')!.textContent).toBe("Appearance");
+    cleanup();
+    const voice = await render(<Settings route={parseHash("#/settings?section=voice")} />);
+    expect(shown(voice)).toEqual(["ai", "voice"]);
+    expect(voice.querySelector('.tabs [aria-current="page"]')!.textContent).toBe("AI and voice");
+    cleanup();
+    for (const a of voice.querySelectorAll(".tabs a")) {
+      const one = await render(<Settings route={parseHash(a.getAttribute("href")!)} />);
+      expect(shown(one).length).toBeGreaterThan(0);
+      expect(one.querySelector('.tabs [aria-current="page"]')!.textContent).toBe(a.textContent);
+      cleanup();
+    }
+  });
+
+  it("says counts in plain English", () => {
+    expect(counted({ docs: 1, highlights: 0 })).toBe("1 item and 0 highlights");
+    expect(counted({ docs: 2, highlights: 3, notes: 1 })).toBe("2 items, 3 highlights and 1 note");
+  });
+
+  it("changes mode, look and highlight colours", async () => {
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    await click(el.querySelector('[aria-label="Appearance"] button[title="Eye safe"]'));
+    expect(deps.setSettings).toHaveBeenCalledWith({ mode: "eyesafe" });
+    await click(byText(el, '[aria-label="Reading look"] button', "Studio"));
+    expect(deps.setSettings).toHaveBeenCalledWith({ look: "studio" });
+    await click(el.querySelector('.pick[aria-label="Lavender"]')); // remove one of the five
+    expect(deps.setSettings).toHaveBeenCalledWith({ colors: ["yellow", "mint", "blue", "pink"] });
+    vi.mocked(deps.setSettings).mockClear();
+    await click(el.querySelector('.pick[aria-label="Coral"]')); // a sixth is refused
+    expect(deps.setSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the bookmarklet and explains local-only access", async () => {
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    const link = el.querySelector<HTMLAnchorElement>("a.bookmarklet")!;
+    expect(link.getAttribute("href")).toMatch(/^javascript:/);
+    expect(link.getAttribute("draggable")).toBe("true");
+    expect(el.textContent).toContain("A phone cannot open this computer’s localhost address");
+  });
+
+  it("offers optional sync and recovery without a local account", async () => {
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    expect(el.textContent).toContain("Local storage");
+    expect(el.textContent).not.toContain("Connect this device");
+    expect(el.textContent).toContain("Sync your library");
+    expect(el.textContent).toContain("Turn on sync");
+    expect(el.querySelector('input[type="password"]')).toBeNull();
+    expect(el.textContent).not.toContain("Sign out");
+    expect(el.querySelector('a[href="#/recovery"]')).toBeTruthy();
+  });
+
+  it("warns when the browser hasn't promised persistent storage", async () => {
+    Object.defineProperty(navigator, "storage", { value: { persisted: async () => false }, configurable: true });
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    expect(el.textContent).toContain("hasn’t promised to keep your library");
+    cleanup();
+    Object.defineProperty(navigator, "storage", { value: { persisted: async () => true }, configurable: true });
+    const again = await render(<Settings route={parseHash("#/settings")} />);
+    expect(again.textContent).not.toContain("hasn’t promised to keep your library");
+  });
+
+  it("has no backup reminder banner (backing up stays a button here)", async () => {
+    const el = await render(<Settings route={parseHash("#/settings")} />);
+    expect(el.textContent).not.toContain("Time for a backup");
+    expect(byText(el, "button", "Export everything (JSON)")).toBeTruthy();
+  });
+});
+
+describe("AI settings", () => {
+  const account = (configured: boolean) => {
+    const data = { preferences: defaultPreferences, configured, month: "2026-12", defaultVoice: "GPT-Transcribe",
+      credit: null, spend: [{ model: "gpt-6-luna", calls: 2, nanos: 125000000, unpriced: 0 }] };
+    const updates: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url !== "/api/ai/settings") return Response.json({});
+      if (!init.body) return Response.json(data);
+      const body = JSON.parse(String(init.body));
+      updates.push(body);
+      if ("creditCents" in body) return Response.json({ ...data, credit: { nanos: body.creditCents * 1e7, updated: new Date().toISOString(), unpriced: 0 } });
+      return Response.json({ ...data, preferences: body });
+    });
+    return updates;
+  };
+  it("saves model, budget and balance changes separately", async () => {
+    const updates = account(true);
+    const el = await render(<Settings route={parseHash("#/settings?section=ai")} />);
+    expect(el.textContent).toContain("$0.125");
+    const select = el.querySelector("select")!;
+    await act(async () => { select.value = "gpt-6.2-sol"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await enter(el.querySelector(".ai-fields input"), "5.50");
+    await click(byText(el, "button", "Save models and budget"));
+    expect(updates).toEqual([{ ...defaultPreferences, quick: "gpt-6.2-sol", budgetCents: 550 }]);
+    expect(el.textContent).toContain("$5.375");
+    await enter(el.querySelector(".ai-credit input"), "3.45");
+    await click(byText(el, "button", "Update balance"));
+    expect(updates[1]).toEqual({ creditCents: 345 });
+    expect(el.textContent).toContain("$3.45");
+  });
+
+  it("switches AI off and on, picks the model and explains a missing key", async () => {
+    account(false);
+    const el = await render(<Settings route={parseHash("#/settings?section=ai")} />);
+    const sec = el.querySelector<HTMLElement>("#ai")!;
+    expect(sec.textContent).toContain("needs the OpenAI key");
+    await click(byText(sec, '[aria-label="Default model"] button', "Deeper"));
+    expect(deps.setSettings).toHaveBeenCalledWith({ ai: expect.objectContaining({ model: "deeper" }) });
+    await click(sec.querySelector('button[aria-label="Use AI"]'));
+    expect(deps.setSettings).toHaveBeenCalledWith({ ai: expect.objectContaining({ enabled: false }) });
+  });
+
+  it("shows today's use against the daily limits", async () => {
+    account(true);
+    vi.mocked(deps.useAiUsage).mockReturnValue({ quick: { used: 12, limit: 80 }, deeper: { used: 1, limit: 5 }, web: { used: 0, limit: 4 }, day: "2026-11-10" });
+    const el = await render(<Settings route={parseHash("#/settings?section=ai")} />);
+    const sec = el.querySelector<HTMLElement>("#ai")!;
+    expect(sec.textContent).not.toContain("needs the OpenAI key");
+    expect(sec.textContent).toContain("12 / 80");
+    expect(sec.querySelector('[aria-label="Deeper used today"]')?.getAttribute("aria-valuenow")).toBe("1");
+  });
+});
+
+describe("colour rules", () => {
+  it("keeps between 1 and 5 highlight colours", () => {
+    expect(toggleColor(["yellow"], "yellow")).toEqual({ error: "Keep at least one colour" });
+    expect(toggleColor(["yellow", "mint", "blue", "pink", "purple"], "coral")).toHaveProperty("error");
+    expect(toggleColor(["green"], "blue")).toEqual({ colors: ["mint", "blue"] });
+  });
+});

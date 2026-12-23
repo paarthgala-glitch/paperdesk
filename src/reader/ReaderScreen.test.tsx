@@ -1,0 +1,667 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode, act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Doc, Highlight, Note, Settings } from "../lib/types";
+import { installDomStubs, installHighlightAPI, removeHighlightAPI, settle } from "./test-env";
+import { defaultLayouts } from "./layouts";
+
+// ── Mocks for the other parts (repo, useLive, sanitize) ──
+const repo = vi.hoisted(() => ({
+  getDoc: vi.fn(),
+  listHighlights: vi.fn(),
+  getSettings: vi.fn(),
+  setSettings: vi.fn(),
+  getPosition: vi.fn(),
+  setPosition: vi.fn(),
+  putHighlight: vi.fn(),
+  removeHighlight: vi.fn(),
+  updateDoc: vi.fn(),
+  quotedHighlightIds: vi.fn(),
+  getArticleNote: vi.fn(),
+  newArticleNote: vi.fn(),
+  getNote: vi.fn(),
+  listNotes: vi.fn(),
+  newNote: vi.fn(),
+  saveNote: vi.fn(),
+  searchAll: vi.fn(),
+}));
+vi.mock("../lib/repo", () => repo);
+// The Notes editor (builder H) is replaced by a stand-in that exposes the same handle.
+const editor = vi.hoisted(() => ({
+  flush: vi.fn(async () => {}),
+  current: vi.fn(() => ({ doc: { type: "doc", content: [] }, text: "", title: "", empty: true })),
+  insertQuote: vi.fn(),
+  insertHighlights: vi.fn(),
+  insertMarkdown: vi.fn(),
+  selectionText: vi.fn(() => ""),
+}));
+vi.mock("../ui/NotesEditor", async () => {
+  const React = await import("react");
+  return {
+    NotesEditor(p: { note: { id: string; docId: string }; handle?: React.Ref<unknown> }) {
+      React.useImperativeHandle(p.handle, () => editor, []);
+      return React.createElement("div", { className: "fake-editor", "data-note": p.note.id, "data-doc": p.note.docId });
+    },
+  };
+});
+vi.mock("../ui/notesNodes", () => ({ quoteAttrs: (h: Highlight, s?: { title: string; docId: string }) => ({ highlightId: h.id, docId: s?.docId || h.docId, color: h.color, text: h.text, note: h.note, title: s?.title || "" }) }));
+// AI (builder F): askAi and friends, coded to the contract.
+const ai = vi.hoisted(() => {
+  class AiError extends Error {
+    code: string;
+    constructor(code: string, message: string) { super(message); this.code = code; this.name = "AiError"; }
+  }
+  return {
+    AiError,
+    askAi: vi.fn(),
+    copyForChatGpt: vi.fn(),
+    engineName: (e: string) => ({ openai: "OpenAI key", codex: "Codex (your plan)", claude: "Claude (your plan)" } as Record<string, string>)[e] || e,
+    useAiSettings: vi.fn(),
+    useAiUsage: vi.fn(),
+  };
+});
+vi.mock("../lib/ai", () => ai);
+vi.mock("../lib/useLive", async () => {
+  const React = await import("react");
+  return {
+    // Runs the query once per deps change (no live updates needed here).
+    useLive<T>(query: () => Promise<T> | T, deps: unknown[], initial: T): T {
+      const [v, setV] = React.useState<T>(initial);
+      React.useEffect(() => {
+        let on = true;
+        Promise.resolve(query()).then((x) => { if (on) setV(x); });
+        return () => { on = false; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, deps);
+      return v;
+    },
+  };
+});
+const sanitize = vi.hoisted(() => vi.fn((html: string) => html.replace(/<script[\s\S]*?<\/script>/g, "")));
+vi.mock("../lib/extract/index", () => ({ sanitizeArticle: sanitize }));
+
+import { ReaderScreen, STABLE_MS } from "./ReaderScreen";
+
+const SETTINGS: Settings = {
+  mode: "light", size: 19, leading: "normal", width: "normal", justify: false, look: "auto",
+  tones: { pocket: { light: "white", dark: "black", eyesafe: "amber" }, studio: { light: "paper", dark: "night", eyesafe: "ember" }, app: { light: "paper", dark: "night", eyesafe: "amber" } },
+  font: { pocket: "sourceserif", studio: "literata" }, dim: 0, colors: ["yellow", "mint", "blue", "pink", "purple"], ai: { enabled: true, engine: "openai", model: "quick", effort: "auto", country: "" }, updatedAt: 0,
+};
+const DOC: Doc = {
+  id: "d1", folderId: "", kind: "article", title: "The Long Way Through a Sentence", author: "Mara Ellison", siteName: "Sample", url: "https://example.com/a",
+  sourceKey: "url:example.com/a", html: "<p>There is a small sound a pencil makes.</p><h2>Margins</h2><p>Scribes left notes.</p><script>alert(1)</script>",
+  text: "", words: 400, leadImage: "", published: "", summary: "Why slow reading matters.", genre: "Reading & Writing", tags: ["essay"],
+  userSet: {}, previewOnly: false, extractor: "test", addedAt: 1, openedAt: 0, progress: 0, done: false, updatedAt: 1, deleted: false,
+};
+const HL: Highlight = {
+  id: "h1", docId: "d1", color: "mint", note: "", start: 11, end: 22, text: "small sound", prefix: "There is a ", suffix: " a pencil makes.",
+  section: "Introduction", created: 1, updatedAt: 1, deleted: false,
+};
+
+const NOTE: Note = { id: "n1", title: "Reading list", doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Reading list" }] }] }, text: "Reading list", pinned: false, docId: "", tags: [], quotes: [], created: 1, updatedAt: 1, deleted: false };
+const PAD: Note = { ...NOTE, id: "pad", title: "Pad of another article", docId: "d9" };
+
+let container: HTMLDivElement;
+let root: Root | null = null;
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function render(node: React.ReactNode) {
+  await act(async () => { root = createRoot(container); root.render(node); });
+  await act(async () => { await settle(); });
+}
+async function unmount() {
+  await act(async () => { root?.unmount(); });
+  root = null;
+}
+function setWidth(w: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+}
+function setHeight(h: number) {
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: h });
+}
+/** Resize and wait until the layout follows (it waits for a stable size). */
+async function resize(w: number, h = window.innerHeight) {
+  setWidth(w); setHeight(h);
+  await act(async () => { window.dispatchEvent(new Event("resize")); await settle(STABLE_MS + 80); });
+}
+const tab = (name: string) => [...container.querySelectorAll<HTMLElement>(".rp-tablist [role=tab]")].find((b) => b.textContent?.startsWith(name)) ?? null;
+const byText = (sel: string, text: string, root: ParentNode = container) => [...root.querySelectorAll<HTMLElement>(sel)].find((b) => b.textContent?.includes(text)) ?? null;
+async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+/** Select words in the article's first paragraph. */
+function select(text: string) {
+  const p = container.querySelector(".article-body p")!.firstChild as Text;
+  const i = p.data.indexOf(text);
+  const r = document.createRange();
+  r.setStart(p, i); r.setEnd(p, i + text.length);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges(); sel.addRange(r);
+}
+const toastText = () => document.querySelector(".kit-toast")?.textContent ?? "";
+const q = <T extends Element = HTMLElement>(sel: string) => container.querySelector<T>(sel);
+async function click(el: Element | null) {
+  expect(el).not.toBeNull();
+  await act(async () => { (el as HTMLElement).click(); });
+}
+
+beforeEach(() => {
+  installDomStubs();
+  document.body.innerHTML = "";
+  container = document.createElement("div");
+  document.body.append(container);
+  for (const k of Object.keys(document.documentElement.dataset)) delete document.documentElement.dataset[k];
+  Object.values(repo).forEach((f) => f.mockReset());
+  repo.getDoc.mockResolvedValue(DOC);
+  repo.listHighlights.mockResolvedValue([HL]);
+  repo.getSettings.mockResolvedValue(SETTINGS);
+  repo.setSettings.mockImplementation(async (p: Partial<Settings>) => ({ ...SETTINGS, ...p }));
+  repo.getPosition.mockResolvedValue(undefined);
+  repo.setPosition.mockResolvedValue(undefined);
+  repo.putHighlight.mockResolvedValue(undefined);
+  repo.removeHighlight.mockResolvedValue(undefined);
+  repo.updateDoc.mockImplementation(async (_id: string, p: Partial<Doc>) => ({ ...DOC, ...p }));
+  repo.quotedHighlightIds.mockResolvedValue(new Set());
+  repo.getArticleNote.mockResolvedValue(undefined);
+  repo.newArticleNote.mockImplementation((docId: string) => ({ ...NOTE, id: "pad-new", title: "", text: "", doc: { type: "doc", content: [{ type: "paragraph" }] }, docId, created: 0, updatedAt: 0 }));
+  repo.getNote.mockImplementation(async (id: string) => (id === NOTE.id ? NOTE : undefined));
+  repo.listNotes.mockResolvedValue([NOTE, PAD]);
+  repo.newNote.mockReturnValue({ ...NOTE, id: "fresh", title: "", text: "", doc: { type: "doc", content: [{ type: "paragraph" }] }, created: 0, updatedAt: 0 });
+  repo.saveNote.mockImplementation(async (d: Partial<Note>) => ({ ...NOTE, ...d }));
+  repo.searchAll.mockResolvedValue({ docs: [], highlights: [], notes: [] });
+  Object.values(editor).forEach((f) => (f as ReturnType<typeof vi.fn>).mockClear());
+  ai.askAi.mockReset();
+  ai.copyForChatGpt.mockReset().mockResolvedValue(undefined);
+  ai.useAiSettings.mockReturnValue({ enabled: true, engine: "openai", model: "quick", effort: "auto", country: "", available: true });
+  ai.useAiUsage.mockReturnValue({ quick: { used: 3, limit: 80 }, deeper: { used: 0, limit: 5 }, web: { used: 4, limit: 4 }, day: "2026-11-10" });
+  try { localStorage.clear(); } catch { /* none */ }
+  history.replaceState(null, "", "#/read/d1");
+  window.getSelection()?.removeAllRanges();
+  setWidth(1280);
+  setHeight(800);
+});
+afterEach(async () => {
+  await unmount();
+  vi.restoreAllMocks();
+});
+
+describe("ReaderScreen", () => {
+  it("says so, with a way back to the library, when the item is missing or deleted", async () => {
+    repo.getDoc.mockResolvedValue(undefined);
+    await render(<ReaderScreen docId="gone" />);
+    expect(container.textContent).toContain("This isn’t in your library");
+    expect(q<HTMLAnchorElement>(".rd-missing a")!.getAttribute("href")).toBe("#/inbox");
+    expect(q(".rd-pocket, .rd-studio")).toBeNull();
+    expect(repo.updateDoc).not.toHaveBeenCalled();
+  });
+
+  it("opens Studio on a wide screen, with the article sanitized, and records the opening", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    expect(q(".rd-studio")).not.toBeNull();
+    expect(sanitize).toHaveBeenCalledWith(DOC.html);
+    expect(q(".article-body")!.innerHTML).not.toContain("<script");
+    expect(q(".article-body")!.textContent).toContain("small sound");
+    expect(repo.updateDoc).toHaveBeenCalledWith("d1", { openedAt: expect.any(Number) });
+    expect(document.documentElement.dataset).toMatchObject({ view: "reader", look: "studio", theme: "paper" });
+    expect(q<HTMLAnchorElement>(".rail a")!.getAttribute("href")).toBe("#/inbox");
+  });
+
+  it("opens Pocket under 640px, and switches only once a new window size has held for a second", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    expect(q(".rd-pocket")).not.toBeNull();
+    expect(document.documentElement.dataset.look).toBe("pocket");
+    expect(q(".tabbar .badge")!.textContent).toBe("1");
+    expect(q<HTMLAnchorElement>(".top a")!.getAttribute("href")).toBe("#/inbox");
+
+    // A size reported only for a moment (iPadOS while switching apps) changes nothing.
+    setWidth(1100);
+    await act(async () => { window.dispatchEvent(new Event("resize")); await settle(200); });
+    expect(q(".rd-pocket")).not.toBeNull();
+    await act(async () => { await settle(STABLE_MS); });
+    expect(q(".rd-pocket")).toBeNull();
+    expect(q(".rd-studio")).not.toBeNull();
+    expect(document.querySelectorAll(".kit-toolbar").length).toBe(1); // the old engine is gone
+  });
+
+  it("a chosen look wins over the width", async () => {
+    repo.getSettings.mockResolvedValue({ ...SETTINGS, look: "pocket" });
+    await render(<ReaderScreen docId="d1" />);
+    expect(q(".rd-pocket")).not.toBeNull();
+  });
+
+  it("saves a note edited in the Highlights list through the repo", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    await click(q('[aria-label="Notes and highlights"]'));
+    expect(q(".rp-host.at-sheet.is-open")).not.toBeNull();
+    await click(tab("Highlights"));
+    await click(byText(".rp-note .kit-btn", "Add note"));
+    await type(q<HTMLTextAreaElement>(".rp-note textarea")!, "Like a pencil");
+    await click([...container.querySelectorAll(".rp-note .kit-btn")].find((b) => b.textContent === "Save note") ?? null);
+    expect(repo.putHighlight).toHaveBeenCalledWith(expect.objectContaining({ id: "h1", docId: "d1", note: "Like a pencil" }));
+  });
+
+  it("saves settings through the repo and applies them at once", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    await click([...container.querySelectorAll(".sheet .seg button")].find((b) => b.textContent === "Dark") ?? null);
+    expect(repo.setSettings).toHaveBeenCalledWith({ mode: "dark" });
+    expect(document.documentElement.dataset).toMatchObject({ mode: "dark", theme: "night" });
+  });
+
+  it("marks the item finished through the repo", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    await click(byText(".goalcard .chip", "Mark as read"));
+    expect(repo.updateDoc).toHaveBeenCalledWith("d1", { done: true });
+  });
+
+  it("mounts and unmounts cleanly under StrictMode", async () => {
+    await render(<StrictMode><ReaderScreen docId="d1" /></StrictMode>);
+    expect(document.querySelectorAll(".kit-toolbar").length).toBe(1);
+    expect(document.head.querySelectorAll("style[data-kit]").length).toBe(1);
+    await unmount();
+    expect(document.querySelectorAll(".kit-toolbar, .kit-pop, .kit-toast").length).toBe(0);
+    expect(document.head.querySelectorAll("style[data-kit]").length).toBe(0);
+    expect(document.documentElement.dataset.look).toBeUndefined();
+    expect(document.documentElement.dataset.panel).toBeUndefined();
+    expect(document.documentElement.style.getPropertyValue("--pr")).toBe("");
+  });
+});
+
+describe("Side panel", () => {
+  it("docks on the right on wide screens, is resizable from the keyboard, and goes below the article at 640–1023px", async () => {
+    setWidth(1300);
+    await render(<ReaderScreen docId="d1" />);
+    const ds = document.documentElement.dataset;
+    expect(ds.panel).toBe("closed");
+    await click(q(".rp-edge"));
+    expect(ds.panel).toBe("docked");
+    expect(ds.panelSide).toBe("right");
+    expect(document.documentElement.style.getPropertyValue("--pr")).toBe("390px"); // 30% of 1300
+    const sep = q('[role="separator"]')!;
+    expect(sep.getAttribute("aria-valuenow")).toBe("390");
+    await act(async () => { sep.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); await settle(600); });
+    expect(repo.setSettings).toHaveBeenCalledWith({ layouts: expect.objectContaining({ wide: expect.objectContaining({ side: 0.318, preset: "custom" }) }) });
+
+    await resize(900, 1100);
+    expect(ds.panel).toBe("below");
+    expect(q(".rp-host.at-below.is-open")).not.toBeNull();
+    // Focus mode keeps a docked or below panel (the CSS hides it) and Esc leaves focus.
+    await click(q('.rail [aria-label="Focus mode"]'));
+    expect(ds.focus).toBe("on");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(ds.focus).toBe("off");
+  });
+
+  it("moves below when the text would get narrower than about 600px beside it", async () => {
+    repo.getSettings.mockResolvedValue({ ...SETTINGS, layouts: { ...defaultLayouts(), wide: { ...defaultLayouts().wide, side: 0.45, onOpen: "open" } } });
+    setWidth(1100); setHeight(900);
+    await render(<ReaderScreen docId="d1" />);
+    expect(document.documentElement.dataset.panel).toBe("below");
+  });
+
+  it("an overlay panel closes with Esc before focus mode is left, and focus mode closes an overlay", async () => {
+    repo.getSettings.mockResolvedValue({ ...SETTINGS, layouts: { ...defaultLayouts(), middle: { ...defaultLayouts().middle, panel: "over" } } });
+    setWidth(900);
+    await render(<ReaderScreen docId="d1" />);
+    const ds = document.documentElement.dataset;
+    expect(ds.panel).toBe("closed");
+    await click(byText(".strip .chip", "Research"));
+    expect(ds.panel).toBe("over");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(ds.panel).toBe("closed");
+    await click(byText(".strip .chip", "Research"));
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true })); });
+    expect(ds.focus).toBe("on");
+    expect(ds.panel).toBe("closed");
+    await click(q(".focus-exit"));
+    expect(ds.focus).toBe("off");
+  });
+
+  it("remembers open or closed on this device only, and backslash toggles it", async () => {
+    setWidth(1440);
+    await render(<ReaderScreen docId="d1" />);
+    const ds = document.documentElement.dataset;
+    expect(ds.panel).toBe("closed");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", bubbles: true })); });
+    expect(ds.panel).toBe("docked");
+    expect(localStorage.getItem("reader:panel-open:wide")).toBe("1");
+    expect(repo.setSettings).not.toHaveBeenCalled(); // not synced
+    await unmount();
+    await render(<ReaderScreen docId="d1" />);
+    expect(ds.panel).toBe("docked");
+    // Folded, it leaves a slim edge tab.
+    await click(q(".rp-close"));
+    expect(ds.panel).toBe("closed");
+    await click(q(".rp-edge"));
+    expect(ds.panel).toBe("docked");
+  });
+
+  it("tabs follow the layout's order, work with arrow keys, and a hidden tab stays in the ⋯ menu", async () => {
+    repo.getSettings.mockResolvedValue({ ...SETTINGS, layouts: { ...defaultLayouts(), wide: { ...defaultLayouts().wide, tabs: ["highlights", "notepad", "ask"] } } });
+    setWidth(1300);
+    await render(<ReaderScreen docId="d1" />);
+    const names = [...container.querySelectorAll(".rp-tablist [role=tab]")].map((t) => t.textContent?.replace(/\d+$/, ""));
+    expect(names).toEqual(["Highlights", "Notepad", "Ask AI"]);
+    expect(tab("Highlights")!.getAttribute("aria-selected")).toBe("true");
+    expect(q("#rp-panel-highlights")!.getAttribute("aria-labelledby")).toBe("rp-tab-highlights");
+    await act(async () => { tab("Highlights")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(tab("Notepad")!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tab("Notepad"));
+    await click(q('[aria-label="Panel options"]'));
+    await click(byText(".rp-menu [role=menuitem]", "Open Search"));
+    expect(tab("Search")!.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("Notepad", () => {
+  it("opens the article's notepad (a new one is not stored until something is typed)", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    expect(repo.getArticleNote).toHaveBeenCalledWith("d1");
+    expect(repo.newArticleNote).toHaveBeenCalledWith("d1");
+    expect(q(".fake-editor")!.getAttribute("data-doc")).toBe("d1");
+    expect(repo.saveNote).not.toHaveBeenCalled();
+  });
+
+  it("To notepad from the selection toolbar makes the highlight and drops a quote card", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    select("pencil");
+    await act(async () => { document.querySelector<HTMLElement>('.kit-toolbar [data-act="tonotepad"]')!.click(); await settle(80); });
+    expect(repo.putHighlight).toHaveBeenCalledWith(expect.objectContaining({ text: "pencil", docId: "d1" }));
+    expect(editor.insertQuote).toHaveBeenCalledWith(expect.objectContaining({ text: "pencil" }), { title: DOC.title, docId: "d1" });
+    expect(editor.flush).toHaveBeenCalled();
+    expect(tab("Notepad")!.getAttribute("aria-selected")).toBe("true");
+    expect(toastText()).toBe("Added to your notepad");
+  });
+
+  it("the same words reuse their highlight instead of making a second one", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    select("small sound");
+    await act(async () => { document.querySelector<HTMLElement>('.kit-toolbar [data-act="tonotepad"]')!.click(); await settle(80); });
+    expect(repo.putHighlight).not.toHaveBeenCalled();
+    expect(editor.insertQuote).toHaveBeenCalledWith(expect.objectContaining({ id: "h1" }), expect.anything());
+  });
+
+  it("Insert my highlights adds them all in reading order", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    await click(byText(".rp-np-head .kit-btn", "Insert my highlights"));
+    await act(async () => { await settle(); });
+    expect(editor.insertHighlights).toHaveBeenCalledWith([expect.objectContaining({ id: "h1" })], { title: DOC.title, docId: "d1" });
+  });
+
+  it("Send to note… lists standalone notes and adds a quote card with the highlight id to the one picked", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    select("pencil");
+    await act(async () => { document.querySelector<HTMLElement>('.kit-toolbar [data-act="sendnote"]')!.click(); await settle(); });
+    const dlg = q('[role="dialog"][aria-label="Send to note"]')!;
+    expect(dlg.textContent).toContain("Reading list");
+    expect(dlg.textContent).not.toContain("Pad of another article");
+    await act(async () => { byText(".rp-hit", "Reading list", dlg)!.click(); await settle(); });
+    const saved = repo.saveNote.mock.calls.at(-1)![0] as Note;
+    expect(saved.id).toBe("n1");
+    const hid = (repo.putHighlight.mock.calls[0][0] as Highlight).id;
+    expect(saved.quotes).toContain(hid);
+    expect(JSON.stringify(saved.doc)).toContain(`"highlightId":"${hid}"`);
+    expect(q('[aria-label="Send to note"]')).toBeNull();
+    expect(toastText()).toContain("Sent to “Reading list”");
+  });
+
+  it("highlights used in notes get the “In notes” marker", async () => {
+    const reg = installHighlightAPI();
+    repo.quotedHighlightIds.mockResolvedValue(new Set(["h1"]));
+    await render(<ReaderScreen docId="d1" />);
+    await click(tab("Highlights"));
+    expect(q(".rp-note")!.textContent).toContain("In notes");
+    expect(reg.get("kit-innotes")?.ranges.length).toBe(1);
+    await unmount();
+    removeHighlightAPI();
+  });
+
+  it("#/read/<id>?h=<highlight> scrolls to the highlight instead of the saved place", async () => {
+    history.replaceState(null, "", "#/read/d1?h=h1");
+    repo.getPosition.mockResolvedValue({ docId: "d1", offset: 30, snippet: "pencil", updatedAt: 1 });
+    await render(<ReaderScreen docId="d1" />);
+    await act(async () => { await settle(500); });
+    expect(window.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+    // A ↗ link followed while reading jumps again.
+    (window.scrollTo as ReturnType<typeof vi.fn>).mockClear();
+    history.replaceState(null, "", "#/read/d1?h=h1");
+    await act(async () => { window.dispatchEvent(new HashChangeEvent("hashchange")); await settle(300); });
+    expect(window.scrollTo).toHaveBeenCalled();
+  });
+});
+
+describe("Ask AI", () => {
+  const openAsk = async () => { await click(tab("Ask AI")); };
+
+  it("streams an answer about the selected passage, with the model, sources and Clip to note", async () => {
+    ai.askAi.mockImplementation(async (_req: unknown, onText?: (s: string) => void) => {
+      onText?.("Pencils make");
+      onText?.("Pencils make a sound.");
+      return { text: "Pencils make a sound.", sources: [{ title: "Pencil facts", url: "https://example.com/p" }, { title: "Bad", url: "javascript:alert(1)" }], engine: "openai", modelName: "GPT-6 Luna" };
+    });
+    await render(<ReaderScreen docId="d1" />);
+    select("pencil");
+    await act(async () => { document.querySelector<HTMLElement>('.kit-toolbar [data-act="ask"]')!.click(); await settle(); });
+    expect(tab("Ask AI")!.getAttribute("aria-selected")).toBe("true");
+    expect(q(".rp-passage")!.textContent).toContain("pencil");
+    await act(async () => { q<HTMLTextAreaElement>("#rp-ask-input")!.focus(); });
+    await click(q('[aria-label^="Select model"]'));
+    await click(byText(".chat-menu button", "Deeper"));
+    await click(q('[aria-label="Search the web"]'));
+    await type(q<HTMLTextAreaElement>("#rp-ask-input")!, "Why?");
+    await act(async () => { q<HTMLFormElement>(".rp-composer")!.requestSubmit(); await settle(); });
+    const req = ai.askAi.mock.calls[0][0];
+    expect(req).toMatchObject({ task: "ask", prompt: "Why?", model: "deeper", web: true });
+    expect(req.context).toEqual([expect.objectContaining({ label: "Article" }), { label: "Selected passage", title: "Introduction", text: "pencil" }]);
+    expect(q(".rp-answer")!.textContent).toBe("Pencils make a sound.");
+    expect(q(".rp-engine")!.textContent).toBe("GPT-6 Luna · OpenAI key · web search");
+    const links = [...container.querySelectorAll<HTMLAnchorElement>(".rp-sources a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://example.com/p"]);
+    expect(links[0].getAttribute("rel")).toContain("noopener");
+    await act(async () => { byText(".rp-turn .kit-btn", "Clip to note")!.click(); await settle(); });
+    expect(editor.insertMarkdown).toHaveBeenCalledWith(expect.stringContaining("Pencils make a sound."));
+    expect(editor.insertMarkdown.mock.calls[0][0]).toContain("[Pencil facts](https://example.com/p)");
+  });
+
+  it("follow-ups send the conversation so far; Stop ends an answer", async () => {
+    ai.askAi.mockResolvedValueOnce({ text: "First answer.", sources: [], engine: "openai", modelName: "GPT-6 Luna" });
+    await render(<ReaderScreen docId="d1" />);
+    await openAsk();
+    await type(q<HTMLTextAreaElement>("#rp-ask-input")!, "One?");
+    await act(async () => { q<HTMLFormElement>(".rp-composer")!.requestSubmit(); await settle(); });
+    let abort: AbortSignal | undefined;
+    ai.askAi.mockImplementationOnce((req: { signal: AbortSignal }) => new Promise((_r, reject) => { abort = req.signal; req.signal.addEventListener("abort", () => reject(Object.assign(new Error("stop"), { name: "AbortError" }))); }));
+    await type(q<HTMLTextAreaElement>("#rp-ask-input")!, "Two?");
+    await act(async () => { q<HTMLFormElement>(".rp-composer")!.requestSubmit(); await settle(); });
+    expect(ai.askAi.mock.calls[1][0].history).toEqual([{ role: "user", text: "One?" }, { role: "assistant", text: "First answer." }]);
+    // A question asked while an answer is streaming is refused out loud, and the draft is kept.
+    await type(q<HTMLTextAreaElement>("#rp-ask-input")!, "Three?");
+    await act(async () => { q<HTMLFormElement>(".rp-composer")!.requestSubmit(); await settle(); });
+    expect(ai.askAi).toHaveBeenCalledTimes(2);
+    expect(toastText()).toContain("Wait for the current answer");
+    expect(q<HTMLTextAreaElement>("#rp-ask-input")!.value).toBe("Three?");
+    expect(q(".rp-turns")!.getAttribute("aria-live")).toBeNull();
+    expect(q('.rp-ask > [role="status"]')!.textContent).toBe("Answering…");
+    await click(q('.chat-round[aria-label="Stop"]'));
+    await act(async () => { await settle(); });
+    expect(abort?.aborted).toBe(true);
+    expect(container.textContent).toContain("Stopped.");
+  });
+
+  it.each([
+    ["not-set-up", "AI isn’t set up yet", "Open Settings"],
+    ["off", "AI is switched off", "Open Settings"],
+    ["limit", "You’ve reached today’s limit", "Web 4 of 4"],
+    ["network", "Couldn’t reach Paperdesk’s server", "Try again"],
+  ])("says %s in plain English, with no answer", async (code, title, extra) => {
+    ai.askAi.mockRejectedValue(new ai.AiError(code, ""));
+    await render(<ReaderScreen docId="d1" />);
+    await openAsk();
+    await click(byText(".rp-chip", "Summarise"));
+    await act(async () => { await settle(); });
+    const box = q(".rp-state.is-error")!;
+    expect(box.textContent).toContain(title);
+    expect(box.textContent).toContain(extra);
+    expect(q(".rp-answer")).toBeNull();
+    if (code === "not-set-up" || code === "off") expect(box.querySelector("a")!.getAttribute("href")).toBe("#/settings");
+  });
+
+  it("a retired helper code is treated as a plain server problem, with Try again and no Mac wording", async () => {
+    ai.askAi.mockRejectedValueOnce(new ai.AiError("waiting-mac", "")).mockResolvedValueOnce({ text: "Done.", sources: [], engine: "openai", modelName: "GPT-6 Luna" });
+    await render(<ReaderScreen docId="d1" />);
+    await openAsk();
+    await click(byText(".rp-chip", "Key points"));
+    await act(async () => { await settle(); });
+    expect(q(".rp-state.is-error")!.textContent).not.toMatch(/Mac|helper|device/i);
+    await act(async () => { byText(".rp-state .kit-btn", "Try again")!.click(); await settle(); });
+    expect(ai.askAi.mock.calls[1][0]).toMatchObject({ task: "goal" });
+    expect(q(".rp-answer")!.textContent).toBe("Done.");
+  });
+
+  it("with AI off it says so up front, linking to Settings; goal helpers ask with task “goal”", async () => {
+    ai.useAiSettings.mockReturnValue({ enabled: false, engine: "openai", model: "quick", effort: "auto", country: "", available: true });
+    repo.getDoc.mockResolvedValue({ ...DOC, goal: "Learn about pencils" });
+    ai.askAi.mockResolvedValue({ text: "Yes.", sources: [], engine: "openai", modelName: "GPT-6 Luna" });
+    await render(<ReaderScreen docId="d1" />);
+    await openAsk();
+    expect(q(".rp-ask .rp-state")!.textContent).toContain("AI is switched off");
+    expect(q<HTMLAnchorElement>(".rp-ask .rp-state a")!.getAttribute("href")).toBe("#/settings");
+    await act(async () => { byText(".goalcard .chip", "Am I on track?")!.click(); await settle(); });
+    expect(ai.askAi).toHaveBeenCalledWith(expect.objectContaining({ task: "goal", prompt: "Am I on track for my goal: Learn about pencils" }), expect.any(Function));
+  });
+
+  it("Copy for ChatGPT copies the article, from the Ask tab and the ⋯ menu, with a toast", async () => {
+    await render(<ReaderScreen docId="d1" />);
+    await openAsk();
+    await act(async () => { byText(".rp-foot .kit-btn", "Copy for ChatGPT")!.click(); await settle(); });
+    expect(ai.copyForChatGpt).toHaveBeenCalledWith(expect.objectContaining({ title: DOC.title, url: DOC.url, text: expect.stringContaining("small sound") }));
+    expect(toastText()).toContain("Copied for ChatGPT");
+    await click(q('.s-more [aria-label="More"]'));
+    await act(async () => { byText(".rd-menu [role=menuitem]", "Copy for ChatGPT")!.click(); await settle(); });
+    expect(ai.copyForChatGpt).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Search", () => {
+  it("finds matches in the article and across the library", async () => {
+    repo.searchAll.mockResolvedValue({
+      docs: [{ ...DOC, id: "d2", title: "Pencil history" }],
+      highlights: [{ ...HL, id: "h9", docId: "d2", text: "a pencil line" }],
+      notes: [{ ...NOTE, title: "Pencil notes", text: "Pencil notes\nmore" }],
+    });
+    repo.getDoc.mockImplementation(async (id: string) => (id === "d1" ? DOC : { ...DOC, id, title: "Pencil history" }));
+    await render(<ReaderScreen docId="d1" />);
+    await click(tab("Search"));
+    await type(q<HTMLInputElement>("#rp-search-input")!, "pencil");
+    await act(async () => { await settle(350); });
+    expect(container.textContent).toContain("1 of 1");
+    await click(q(".rp-hit"));
+    expect(window.scrollTo).toHaveBeenCalled();
+    const hrefs = [...container.querySelectorAll<HTMLAnchorElement>("a.rp-hit")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["#/read/d2", "#/read/d2?h=h9", "#/notes/n1"]);
+    expect(container.textContent).toContain("Pencil history");
+  });
+
+  it("“/” opens the Search tab", async () => {
+    setWidth(1100);
+    await render(<ReaderScreen docId="d1" />);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true })); await settle(100); });
+    expect(document.documentElement.dataset.panel).toBe("docked");
+    expect(tab("Search")!.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("Layouts", () => {
+  it("presets, tab order with Move up / down, and Reset with a 10-second Undo", async () => {
+    setWidth(1300);
+    await render(<ReaderScreen docId="d1" />);
+    await click(q('.rail [aria-label="Layout"]'));
+    const sheet = () => q('[role="dialog"][aria-labelledby="lay-title"]')!;
+    expect(sheet().textContent).toContain("Wide (1024px and up)");
+    await click(byText(".lay-seg button", "Research", sheet()));
+    let saved = repo.setSettings.mock.calls.at(-1)![0].layouts;
+    expect(saved.wide).toMatchObject({ preset: "research", side: 0.38, tabs: ["ask", "search", "notepad", "highlights"], contents: true });
+    expect(saved.phone).toEqual(defaultLayouts().phone);
+    expect(q(".rd-undo")!.textContent).toContain("Research layout");
+    const names = () => [...container.querySelectorAll(".rp-tablist [role=tab]")].map((t) => t.textContent?.replace(/\d+$/, ""));
+    expect(names()).toEqual(["Ask AI", "Search", "Notepad", "Highlights"]);
+
+    await click(q('[aria-label="Move Search up"]'));
+    expect(names()).toEqual(["Search", "Ask AI", "Notepad", "Highlights"]);
+    saved = repo.setSettings.mock.calls.at(-1)![0].layouts;
+    expect(saved.wide.preset).toBe("custom");
+
+    await click(byText(".lay-reset .kit-btn", "Reset this screen size"));
+    expect(repo.setSettings.mock.calls.at(-1)![0].layouts.wide).toEqual(defaultLayouts().wide);
+    expect(names()).toEqual(["Notepad", "Highlights", "Ask AI", "Search"]);
+    await click(byText(".rd-undo button", "Undo"));
+    expect(repo.setSettings.mock.calls.at(-1)![0].layouts.wide.tabs).toEqual(["search", "ask", "notepad", "highlights"]);
+    expect(q(".rd-undo")).toBeNull();
+  });
+
+  it("each size keeps its own text width, and phones only offer their own presets", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    await click(q('.top [aria-label="More"]'));
+    await click(byText(".rd-menu [role=menuitem]", "Layout…"));
+    const sheet = q('[role="dialog"][aria-labelledby="lay-title"]')!;
+    expect([...sheet.querySelectorAll('[aria-label="Preset"] button')].map((b) => b.textContent)).toEqual(["Default", "Focus"]);
+    await click(byText(".lay-seg button", "Margins S", sheet));
+    expect(repo.setSettings.mock.calls.at(-1)![0].layouts.phone.textWidth).toBe("wide");
+    expect(document.documentElement.dataset.width).toBe("wide");
+  });
+
+  it("a hidden bottom button stays reachable from the ⋯ menu", async () => {
+    repo.getSettings.mockResolvedValue({ ...SETTINGS, layouts: { ...defaultLayouts(), phone: { ...defaultLayouts().phone, bar: ["listen", "aa"] } } });
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    expect(q('.tabbar [aria-label="Notes and highlights"]')).toBeNull();
+    await click(q('.top [aria-label="More"]'));
+    await click(byText(".rd-menu [role=menuitem]", "Notes and highlights"));
+    expect(q(".rp-host.is-open")).not.toBeNull();
+  });
+});
+
+describe("Pocket sheets and focus", () => {
+  it("Esc closes a sheet first, then leaves focus mode", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    const ds = document.documentElement.dataset;
+    await click(q('[aria-label="Reading settings"]'));
+    expect(q(".sheet.is-open")).not.toBeNull();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true })); });
+    expect(ds.focus).toBe("on");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(q(".sheet.is-open")).toBeNull();
+    expect(ds.focus).toBe("on");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(ds.focus).toBe("off");
+  });
+
+  it("the notes sheet opens at half height, grows, and Esc closes it", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    await click(q('.tabbar [aria-label="Notes and highlights"]'));
+    expect(document.documentElement.dataset.panel).toBe("sheet");
+    expect(q(".rp-host.is-full")).toBeNull();
+    await click(q('.rp-grip [aria-label="Make the panel taller"]'));
+    expect(q(".rp-host.is-full")).not.toBeNull();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.documentElement.dataset.panel).toBe("closed");
+  });
+
+  it("shows the size and steps it through the repo", async () => {
+    setWidth(375);
+    await render(<ReaderScreen docId="d1" />);
+    expect(q(".pair .val")!.textContent).toBe("19");
+    await click(q('[aria-label="Larger"]'));
+    expect(repo.setSettings).toHaveBeenCalledWith({ size: 20 });
+    expect(q(".pair .val")!.textContent).toBe("20");
+  });
+});

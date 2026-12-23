@@ -1,0 +1,44 @@
+# Paperdesk local contracts
+
+## Runtime and access
+
+`npm start` serves `dist/` and the built Node API on loopback only. `npm run dev` uses the same API in Vite. The local runtime needs no cloud database, account, device key or deployment. Hosted API access uses a private bearer key, not an account. `LOCAL_ONLY` and the local usage-file path are supplied by the local server, not the browser. Old database credentials are excluded from the API environment allowlist.
+
+The local API checks loopback request hostname, Origin, Referer and Fetch Metadata. Cross-origin/cross-site browser requests cannot invoke paid features. The built static server also validates its exact Host/port, denies dotfiles and serves only `dist/`. OpenAI credentials are server-only. The hosted Railway entry forcibly disables LOCAL_ONLY, requires a private key and a server-only NEON_DATABASE_URL, and binds to PORT on 0.0.0.0. Vercel serves only frontend assets and proxies /api paths to Railway. Hosting instructions are in DEPLOYMENT.md.
+
+## Local data and notes
+
+The canonical IndexedDB remains `reader-local`; existing on-device data is not cleared. Six collections hold readings, folders, notes, highlights, positions and settings. Opting into sync enables the outbox and sends library changes to the private backend. Previous local account stores can still be migrated without deleting the source.
+
+Standalone notes have an empty `docId`; article notepads reference an article. The rich editor autosaves locally and keeps recovery versions. A stale editor save creates a recovered note instead of overwriting newer content. `#/notes?new=1` creates an unsaved personal draft; typing persists it. Empty drafts are not added to the library.
+
+Trash preserves content. Backup import validates input and creates a safety snapshot before changes. Local recovery retains up to 25 versions per item and five snapshots within size limits. JSON exports include Trash and revisions, with checksums for corruption detection rather than encryption/authentication. Raw dictation audio is not included in exports.
+
+## Server routes
+
+- `/api/health`: liveness only, no credentials.
+- `/api/access`: validates hosted private API keys without calling OpenAI.
+- `/api/sync` exchanges changes with Neon Postgres through the private backend. The server checks the library ID and the revision of each write. Localhost forwards authenticated changes only to the configured HTTPS site.
+- `/api/library`: 410 with `available:false` and `localOnly:true` for legacy clients.
+- `/api/fetch`: bounded article extraction with redirect/DNS SSRF checks.
+- `/api/ai`: bounded text AI requests, server-selected model/limits, streamed answers.
+- `/api/ai/usage` returns daily usage and AI availability.
+- `/api/ai/settings` requires the same access as the library. GET returns the server key status, supported presets in use, optional budget and credit estimate, and this UTC month's per-model totals. POST accepts the complete preferences object or a separate `{creditCents: number | null}` update. Unknown keys, unsupported models and invalid amounts are rejected. Neither endpoint returns the OpenAI key.
+- `/api/free-copy`: public-article lookup. It contacts archive.org (Wayback availability and snapshot) and, when `UNPAYWALL_EMAIL` is set and a DOI is given, Unpaywall (the DOI and that email are sent). Optional last-resort OpenAI web search only when the client allows AI.
+- `/api/transcribe`: bounded raw audio; the server builds multipart for OpenAI.
+
+Voice supports WebM, MP4/M4A, MP3, Ogg, WAV and FLAC, up to 3 MiB. Browser recordings stop at two minutes. Recordings are retained locally before upload; completed transcripts are retained before editor insertion. Closing a note stops its microphone and prevents insertion into a different note. Failures leave recoverable audio/text.
+
+## Paid usage
+
+The server keeps AI preferences, the estimated credit balance and per-model aggregates in Neon’s `reader_ai_state` row or locally beside the usage file at `.reader-data/usage.json.ai.json`. The accounting record excludes request text, responses, recordings and keys. Estimates use integer billionths of a US dollar and reset monthly except for the remaining credit estimate. Missing receipts are marked unpriced. Losing a cost write after a paid request logs a warning and preserves the answer.
+
+OpenAI is optional. Both voice and text limits are claimed before the provider request, using atomic daily counters in Neon on Railway and `.reader-data/usage.json` locally. Local file writes use an exclusive lock, temporary file, fsync and atomic rename. Concurrent local requests cannot claim the same allowance. Restarting reads the same file; UTC rollover resets counters. Missing configured storage, malformed contents, and lock/write failures block payment. A lock left by a crash is reclaimed once it is older than 30 seconds. No library data or key is stored in this file.
+
+## Boundaries
+
+Paperdesk does not encrypt browser data or sync it by default. Keep independent backups. Each browser profile/origin has its own library; clearing site data removes it. New downloads and OpenAI need internet. A phone cannot access this computer's localhost. Both devices can sync through the same hosted backend.
+
+## Frontend delivery
+
+The page loads no inline script: the first-paint appearance script is `public/boot.js`, a blocking classic script that must stay in step with `src/reader/appearance.ts`. This is what lets the hosted frontend send `script-src 'self'`. Fonts come from Google Fonts (third party, not cached by the service worker). On Vercel, security headers, the CSP, `Cache-Control` for `/assets/*` and `sw.js`, and the single-page fallback are defined in `scripts/build-vercel.mjs` (the Build Output `config.json`), not `vercel.json`. A missing `/assets/*` file is a 404, never `index.html`. The service worker (`public/sw.js`) does not cache HTML answers for assets, and an older worker does not overwrite the cached `index.html` while a newer worker is waiting.
