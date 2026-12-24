@@ -1,65 +1,86 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiFetch, consumeSetupLink } from "./workspace";
+import { apiFetch, canOpenWorkspace, clearLegacyAccess, restoreSession, signIn, signOut } from "./workspace";
+
+const KEY = "synthetic-hosted-api-key-".padEnd(43, "x");
 beforeEach(() => { localStorage.clear(); history.replaceState(null, "", "/"); });
-afterEach(() => vi.unstubAllGlobals());
-describe("local-only workspace", () => {
-  it("discards retired device keys and scrubs setup links without connecting anywhere", async () => {
-    const f = vi.fn(); vi.stubGlobal("fetch", f);
-    localStorage.setItem("reader:device-key", "retired-private-key");
-    history.replaceState(null, "", "/#/connect?key=retired-private-key");
-    await consumeSetupLink();
-    expect(localStorage.getItem("reader:device-key")).toBeNull();
-    expect(location.hash).toBe("#/settings?section=devices");
-    expect(f).not.toHaveBeenCalled();
-  });
-  it("never sends an old database key to local APIs", async () => {
-    localStorage.setItem("reader:device-key", "retired-private-key");
-    const f = vi.fn(async () => new Response("{}")); vi.stubGlobal("fetch", f);
-    await apiFetch("/api/transcribe", { method: "POST", body: "sample" });
-    const init = (f.mock.calls[0] as any)[1];
-    expect(init.credentials).toBe("omit");
-    expect(new Headers(init.headers).get("authorization")).toBeNull();
-  });
+afterEach(() => {
+  window.dispatchEvent(new StorageEvent("storage", { key: "paperdesk:logout" }));
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
-describe("hosted private API setup", () => {
-  const KEY = "synthetic-hosted-api-key-".padEnd(43, "x");
-  function hosted(hash = "") {
-    vi.stubGlobal("location", { origin: "https://reader.example.com", hostname: "reader.example.com", pathname: "/", search: "", hash });
-  }
-  it("validates API access before remembering a key, without contacting library sync", async () => {
-    hosted();
-    const { connectApi, getApiKey } = await import("./workspace");
-    const f = vi.fn(async () => Response.json({ available: true })); vi.stubGlobal("fetch", f);
-    await connectApi(`https://reader.example.com/#/connect?key=${KEY}`);
-    expect(getApiKey()).toBe(KEY);
-    const call = (f.mock.calls[0] as any); expect(call[0]).toBe("/api/access");
-    expect(new Headers(call[1].headers).get("authorization")).toBe(`Bearer ${KEY}`);
-    expect(localStorage.getItem("reader:device-key")).toBeNull();
+it("keeps localhost independent of cookies and stored credentials", async () => {
+  localStorage.setItem("reader:device-key", "retired-private-key");
+  const f = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}")); vi.stubGlobal("fetch", f);
+  expect(canOpenWorkspace()).toBe(true);
+  await apiFetch("/api/transcribe", { method: "POST", body: "sample" });
+  const init = f.mock.calls[0][1];
+  expect(init.credentials).toBe("omit");
+  expect(new Headers(init.headers).get("authorization")).toBeNull();
+});
+
+describe("hosted sign-in", () => {
+  beforeEach(() => {
+    vi.stubGlobal("location", { origin: "https://reader.example.com", hostname: "reader.example.com", pathname: "/", search: "", hash: "#/connect?key=" + KEY });
   });
-  it("scrubs the hosted link before contacting the backend and sends its key only in the header", async () => {
-    hosted(`#/connect?key=${KEY}`);
-    const replace = vi.spyOn(history, "replaceState");
-    const f = vi.fn(async (_url: string, init: RequestInit) => {
-      expect(replace).toHaveBeenCalledWith(null, "", "/#/settings?section=devices");
-      expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${KEY}`);
-      return Response.json({ available: true });
-    }); vi.stubGlobal("fetch", f);
-    try { await consumeSetupLink(); expect(localStorage.getItem("reader:api-key")).toBe(KEY); }
-    finally { replace.mockRestore(); }
-  });
-  it("keeps an existing key if replacement is refused", async () => {
-    hosted(); const { connectApi, getApiKey } = await import("./workspace");
-    localStorage.setItem("reader:api-key", KEY);
-    vi.stubGlobal("fetch", async () => Response.json({ error: "Invalid private link" }, { status: 401 }));
-    await expect(connectApi("wrong-key".padEnd(43, "x"))).rejects.toThrow("Invalid private link");
-    expect(getApiKey()).toBe(KEY);
-  });
-  it("rejects a setup link belonging to another deployment", async () => {
-    hosted(); const { connectApi } = await import("./workspace");
+  it("scrubs previous links and saved keys without using them to unlock the workspace", () => {
     const f = vi.fn(); vi.stubGlobal("fetch", f);
-    await expect(connectApi(`https://other.example/#/connect?key=${KEY}`)).rejects.toThrow(/own Paperdesk address/);
+    localStorage.setItem("reader:api-key", KEY);
+    localStorage.setItem("reader:device-key", "retired-private-key");
+    const replace = vi.spyOn(history, "replaceState");
+    clearLegacyAccess();
+    expect(localStorage.length).toBe(0);
+    expect(replace).toHaveBeenCalledWith(null, "", "/#/settings?section=devices");
+    replace.mockRestore();
     expect(f).not.toHaveBeenCalled();
+    expect(canOpenWorkspace()).toBe(false);
+  });
+  it("requires a verified cookie and never persists the password in browser storage", async () => {
+    const f = vi.fn(async (path: string, _init: RequestInit) => Response.json({ expires: path === "/api/logout" ? 0 : Date.now() + 60000 }));
+    vi.stubGlobal("fetch", f);
+    await signIn(KEY, true);
+    expect(canOpenWorkspace()).toBe(true);
+    expect(localStorage.length).toBe(0);
+    const [path, login] = f.mock.calls[0];
+    expect(path).toBe("/api/session");
+    expect(login.method).toBe("POST");
+    expect(new Headers(login.headers).get("authorization")).toBe("Bearer " + KEY);
+    expect(new Headers(login.headers).get("x-paperdesk-remember")).toBe("1");
+    await apiFetch("/api/sync", { method: "POST" });
+    for (const [, init] of f.mock.calls.slice(1)) {
+      expect(init.credentials).toBe("same-origin");
+      expect(new Headers(init.headers).get("x-paperdesk")).toBe("1");
+      expect(new Headers(init.headers).has("authorization")).toBe(false);
+    }
+    await signOut();
+    expect(canOpenWorkspace()).toBe(false);
+    expect(f.mock.calls.at(-1)?.[0]).toBe("/api/logout");
+  });
+  it("stays locked on a rejected password, unavailable server or missing cookie", async () => {
+    const f = vi.fn(async () => new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", f);
+    await expect(signIn(KEY, false)).rejects.toThrow(/Incorrect/);
+    f.mockResolvedValueOnce(Response.json({ expires: Date.now() + 60000 }));
+    await expect(signIn(KEY, false)).rejects.toThrow(/cookies/);
+    f.mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+    await expect(restoreSession()).rejects.toThrow();
+    expect(canOpenWorkspace()).toBe(false);
+  });
+  it("locks on expiration, a revoked cookie or another tab signing out", async () => {
+    vi.useFakeTimers();
+    const f = vi.fn(async () => Response.json({ expires: Date.now() + 60000 }));
+    vi.stubGlobal("fetch", f);
+    await restoreSession();
+    expect(canOpenWorkspace()).toBe(true);
+    vi.advanceTimersByTime(60001);
+    expect(canOpenWorkspace()).toBe(false);
+    await restoreSession();
+    f.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await apiFetch("/api/ai/usage");
+    expect(canOpenWorkspace()).toBe(false);
+    await restoreSession();
+    window.dispatchEvent(new StorageEvent("storage", { key: "paperdesk:logout" }));
+    expect(canOpenWorkspace()).toBe(false);
   });
 });

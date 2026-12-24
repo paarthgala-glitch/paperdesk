@@ -1,4 +1,4 @@
-import { textModels } from "../src/lib/aiCatalog";
+import { maxDailyLimits, textModels } from "../src/lib/aiCatalog";
 
 export type AiTask = "ask" | "goal" | "note-action" | "ask-note" | "classify" | "web" | "free-copy";
 export type AiModelChoice = "quick" | "deeper";
@@ -71,7 +71,7 @@ export function parseLimits(value: string | undefined): Record<UsageKind, number
   const parts = value.split(",").map((s) => s.trim());
   (["quick", "deeper", "web"] as const).forEach((k, i) => {
     const n = Number(parts[i]);
-    if (parts[i] && Number.isInteger(n) && n >= 0 && n <= 10_000) out[k] = n;
+    if (parts[i] && Number.isInteger(n) && n >= 0 && n <= maxDailyLimits[k]) out[k] = n;
     else {
       out[k] = 0;
       warnOnce(`AI_LIMITS is invalid for "${k}" (expected "quick,deeper,web" as whole numbers from 0 to 10000). Blocking ${k} AI requests until it is fixed.`);
@@ -86,7 +86,7 @@ export const DEFAULT_VOICE_LIMIT = 20;
 export function parseVoiceLimit(value: string | undefined): number {
   if (value === undefined || !value.trim()) return DEFAULT_VOICE_LIMIT;
   const n = Number(value.trim());
-  if (Number.isSafeInteger(n) && n >= 0 && n <= 1000) return n;
+  if (Number.isSafeInteger(n) && n >= 0 && n <= maxDailyLimits.voice) return n;
   warnOnce('VOICE_LIMIT is invalid (expected a whole number from 0 to 1000). Blocking voice transcription until it is fixed.');
   return 0;
 }

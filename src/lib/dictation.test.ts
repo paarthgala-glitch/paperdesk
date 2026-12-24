@@ -148,3 +148,17 @@ describe("recording storage", () => {
     expect(await recoverInterruptedRecordings()).toBe(0);
   });
 });
+
+it("releases microphone access granted after the user canceled", async () => {
+  const stop = vi.fn();
+  const controller = new AbortController();
+  const onStopped = vi.fn();
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) } });
+  vi.stubGlobal("MediaRecorder", vi.fn());
+  const pending = startRecording("n", { onStopped, onError: vi.fn(), signal: controller.signal });
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(MediaRecorder).not.toHaveBeenCalled();
+  expect(onStopped).not.toHaveBeenCalled();
+});

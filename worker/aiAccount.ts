@@ -1,15 +1,15 @@
 import { readFile } from "node:fs/promises";
 import {
-  defaultPreferences, textModels, textRoles, voiceModels,
+  defaultPreferences, limitKinds, maxDailyLimits, type DailyLimits, textModels, textRoles, voiceModels,
   type AiOverview, type AiPreferences, type ModelSpend,
 } from "../src/lib/aiCatalog";
 import type { Env } from "./index";
-import type { Plan } from "./models";
+import { parseLimits, parseVoiceLimit, type Plan } from "./models";
 import { AiHttpError } from "./aiErrors";
 import { updateLocalFile } from "./localUsage";
 import { database } from "./postgres";
 
-type State = { credit?: AiOverview["credit"]; preferences?: AiPreferences; month?: string; spend?: ModelSpend[] };
+type State = { limits?: DailyLimits; credit?: AiOverview["credit"]; preferences?: AiPreferences; month?: string; spend?: ModelSpend[] };
 const memory = new WeakMap<Env, State>(); // Storage-free test adapters only.
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -21,9 +21,24 @@ export function validPreferences(v: unknown): v is AiPreferences {
     && (v.budgetCents === null || (count(v.budgetCents) && v.budgetCents <= 100_000_000));
 }
 
+function validLimitChanges(value: unknown): value is Partial<DailyLimits> {
+  return object(value) && Object.keys(value).length > 0 && Object.entries(value).every(([key, n]) =>
+    limitKinds.some(kind => kind === key && count(n) && n <= maxDailyLimits[kind]));
+}
+
+// Honor existing server settings until the owner saves limits for this workspace.
+function effectiveLimits(env: Env, data: State): DailyLimits {
+  return data.limits ?? { ...parseLimits(env.AI_LIMITS), voice: parseVoiceLimit(env.VOICE_LIMIT) };
+}
+
+export async function configuredLimits(env: Env): Promise<DailyLimits> {
+  return effectiveLimits(env, await state(env));
+}
+
 function checked(value: unknown): State {
   if (!object(value) || (value.credit != null && (!object(value.credit) || typeof value.credit.updated !== "string"
     || !Number.isSafeInteger(value.credit.nanos) || !count(value.credit.unpriced)))
+    || (value.limits !== undefined && (!validLimitChanges(value.limits) || Object.keys(value.limits).length !== limitKinds.length))
     || (value.preferences !== undefined && !validPreferences(value.preferences))
     || (value.spend !== undefined && (typeof value.month !== "string" || !/^\d{4}-\d{2}$/.test(value.month)
       || !Array.isArray(value.spend) || !value.spend.every(r => object(r) && typeof r.model === "string"
@@ -74,7 +89,11 @@ const voiceDefault = (env: Env) => env.OPENAI_TRANSCRIPTION_MODEL?.trim() || voi
 
 export async function overview(env: Env, update?: Record<string, unknown>): Promise<AiOverview> {
   const data = await state(env, update ? s => {
-    if (validPreferences(update)) s.preferences = update;
+    if (Object.keys(update).length === 1 && "limits" in update) {
+      if (!validLimitChanges(update.limits)) throw new AiHttpError("bad-request", "Use whole numbers within the daily limits shown in Settings.");
+      // Merge only changed fields under the existing write lock so another device's edits survive.
+      s.limits = { ...effectiveLimits(env, s), ...update.limits };
+    } else if (validPreferences(update)) s.preferences = update;
     else if (Object.keys(update).length === 1 && (update.creditCents === null ||
       (count(update.creditCents) && update.creditCents <= 100_000_000))) {
       s.credit = update.creditCents === null ? null : {
@@ -84,22 +103,24 @@ export async function overview(env: Env, update?: Record<string, unknown>): Prom
   } : undefined);
   const month = utcMonth();
   const defaultVoice = voiceModels.find(m => m.id === voiceDefault(env))?.name ?? "Custom model";
-  return { credit: data.credit ?? null, preferences: data.preferences ?? defaultPreferences, configured: !!env.OPENAI_API_KEY?.trim(),
+  return { limits: effectiveLimits(env, data), credit: data.credit ?? null, preferences: data.preferences ?? defaultPreferences, configured: !!env.OPENAI_API_KEY?.trim(),
     defaultVoice, month, spend: data.month === month ? data.spend ?? [] : [] };
 }
 
-export async function configuredPlan(env: Env, plan: Plan, override?: string): Promise<Plan> {
-  const prefs = (await state(env)).preferences ?? defaultPreferences;
+export async function configuredPlan(env: Env, plan: Plan, override?: string): Promise<Plan & { dailyLimit: number }> {
+  const data = await state(env);
+  const prefs = data.preferences ?? defaultPreferences;
   const id = override ?? prefs[plan.task === "classify" ? "classify" : plan.usage];
   const model = textModels.find(m => m.id === id);
   if (!model) throw new AiHttpError("bad-request", "Choose a supported OpenAI model.");
-  return { ...plan, model: { id, name: model.name },
+  return { ...plan, dailyLimit: effectiveLimits(env, data)[plan.usage], model: { id, name: model.name },
     effort: !model.allowNone && plan.effort === "none" ? "low" : plan.effort };
 }
 
-export async function configuredVoice(env: Env): Promise<string> {
-  const voice = (await state(env)).preferences?.voice ?? "default";
-  return voice === "default" ? voiceDefault(env) : voice;
+export async function configuredVoice(env: Env) {
+  const data = await state(env);
+  const voice = data.preferences?.voice ?? "default";
+  return { model: voice === "default" ? voiceDefault(env) : voice, dailyLimit: effectiveLimits(env, data).voice };
 }
 
 // USD billionths preserve sub-cent charges. A missing receipt is unknown, never a zero-cost call.

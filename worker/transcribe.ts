@@ -3,7 +3,6 @@ import { AiHttpError, NOT_SET_UP } from "./aiErrors";
 import { requireUser } from "./auth";
 import { takeDatabaseUsage } from "./postgres";
 import { takeLocalUsage } from "./localUsage";
-import { parseVoiceLimit } from "./models";
 import type { Env } from "./index";
 
 // 1 MB is two minutes at the app's 64 kbps recording rate. Uploads are also checked for length in the browser.
@@ -16,10 +15,9 @@ const localUsage = new Map<string, number>();
 export function resetVoiceUsage() { localUsage.clear(); }
 /** Voice requests counted today when there is no usage file (tests and dev without storage). */
 export function voiceUsedInMemory(now = Date.now()): number { return localUsage.get(new Date(now).toISOString().slice(0, 10)) || 0; }
-async function takeVoice(env: Env) {
-  const limit = parseVoiceLimit(env.VOICE_LIMIT); // invalid settings fail closed (0)
+async function takeVoice(env: Env, limit: number) {
   const full = () => new AiHttpError("limit", `Today's ${limit} voice transcription requests are used. The allowance resets at midnight UTC.`);
-  if (!limit) throw full();
+  if (!limit) throw new AiHttpError("limit", "Voice transcription is disabled. Increase the daily voice limit in Settings → AI and voice.");
   if (!env.NEON_DATABASE_URL && !env.READER_USAGE_FILE && (env.REQUIRE_AUTH === "true" || env.LOCAL_ONLY === "true")) throw new AiHttpError("server", "Local voice usage storage is unavailable. Restart Paperdesk with npm start.");
   if (env.NEON_DATABASE_URL || env.READER_USAGE_FILE) {
     const used = env.NEON_DATABASE_URL
@@ -57,9 +55,9 @@ export async function handleTranscription(request: Request, env: Env): Promise<R
     }
   } finally { reader.releaseLock(); }
   if (!size) throw new AiHttpError("bad-request", "The recording is empty.");
-  const model = await configuredVoice(env);
+  const { model, dailyLimit } = await configuredVoice(env);
   if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model)) throw new AiHttpError("not-set-up", "OPENAI_TRANSCRIPTION_MODEL isn't a valid model name.");
-  await takeVoice(env); // Count attempts before contacting the paid service; retries also count.
+  await takeVoice(env, dailyLimit); // Count attempts before contacting the paid service; retries also count.
   const form = new FormData();
   form.append("file", new Blob(chunks as BlobPart[], { type }), `recording.${ext}`);
   form.append("model", model);

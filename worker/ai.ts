@@ -1,9 +1,9 @@
-import { configuredPlan, recordSpend } from "./aiAccount";
+import { configuredLimits, configuredPlan, recordSpend } from "./aiAccount";
 import { GENRES } from "../src/lib/extract/classify";
 import { checkAuthConfig, requireUser } from "./auth";
 import { AiHttpError, NOT_SET_UP, openAiError } from "./aiErrors";
 import { FetchError } from "./errors";
-import { AI_TASKS, parseLimits, planFor, type AiEffortChoice, type AiModelChoice, type AiTask, type Plan } from "./models";
+import { AI_TASKS, planFor, type AiEffortChoice, type AiModelChoice, type AiTask, type Plan } from "./models";
 import { readUsage, takeUsage, type UsageEnv, type Who } from "./usage";
 
 /*
@@ -61,7 +61,7 @@ export async function whoIs(request: Request, env: AiEnv): Promise<Who> {
     checkAuthConfig(env);
     await requireUser(request, env);
   } catch (e) {
-    // Keep the real status (401 needs the setup link, 403 is a wrong local address, 503 is a server setup problem) and its message.
+    // Keep the real status (401 needs sign-in, 403 is a wrong local address, 503 is a server setup problem) and its message.
     if (e instanceof FetchError) throw new AiHttpError("unauthorized", e.message, e.status);
     throw new AiHttpError("network", "Couldn't check access to Paperdesk's server. Try again.");
   }
@@ -467,15 +467,14 @@ export async function handleAi(request: Request, env: AiEnv): Promise<Response> 
   if (input.web && input.effort !== "auto" && (input.task === "ask" || input.task === "goal" || input.task === "ask-note"))
     base.effort = input.effort;
   const plan = await configuredPlan(env, base, input.modelId);
-  const limits = parseLimits(env.AI_LIMITS);
-  await takeUsage(env, who, plan.usage, limits[plan.usage]);
+  await takeUsage(env, who, plan.usage, plan.dailyLimit);
   const body = buildOpenAiBody(plan, input, await safetyId(who.id));
   return streamOpenAi(key, body, plan, {}, request.signal, response => recordSpend(env, plan.model.id, response));
 }
 
 export async function handleAiUsage(request: Request, env: AiEnv): Promise<Response> {
   const who = await whoIs(request, env);
-  const report = await readUsage(env, who, parseLimits(env.AI_LIMITS));
+  const report = await readUsage(env, who, await configuredLimits(env));
   return new Response(JSON.stringify({ ...report, available: !!env.OPENAI_API_KEY?.trim() }), {
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });

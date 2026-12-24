@@ -25,7 +25,13 @@ export const defaultPreferences: AiPreferences = {
 };
 export type ModelSpend = { model: string; calls: number; unpriced: number; nanos: number };
 export type CreditEstimate = { updated: string; nanos: number; unpriced: number };
+export const limitKinds = ["quick", "deeper", "web", "voice"] as const;
+export type LimitKind = typeof limitKinds[number];
+export type DailyLimits = Record<LimitKind, number>;
+export const maxDailyLimits: DailyLimits = { quick: 10_000, deeper: 10_000, web: 10_000, voice: 1_000 };
+
 export type AiOverview = {
+  limits: DailyLimits;
   credit: CreditEstimate | null;
   preferences: AiPreferences;
   configured: boolean;

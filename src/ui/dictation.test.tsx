@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useRef, useState } from "react";
 import { ChatInput, useChatOptions } from "./ChatInput";
 import { Dictation } from "./Dictation";
@@ -9,7 +9,8 @@ import * as toasts from "./toast";
 import type { DictationDraft } from "../lib/db";
 vi.mock("../lib/dictation", () => ({ startRecording: vi.fn(), transcribeDraft: vi.fn(), saveAudioFile: vi.fn(), voiceProblem: (e: Error) => e.message }));
 const draft: DictationDraft = { id: "voice-test", noteId: "target", createdAt: 1, audio: new Blob(["synthetic audio"]), text: "", error: "" };
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+beforeEach(() => { vi.stubGlobal("fetch", vi.fn(async () => Response.json({ available: true }))); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 describe("voice dictation controls", () => {
   it("records only after a click, stops, and inserts the saved transcript", async () => {
     let callbacks!: Parameters<typeof voice.startRecording>[1]; const stop = vi.fn(() => callbacks.onStopped(draft));
@@ -67,4 +68,33 @@ it("lets you review a spoken addition alongside typed text before asking", async
   expect(submit).not.toHaveBeenCalled();
   expect(el.querySelector("textarea")!.value).toBe("Explain this idea");
   expect(el.querySelector(".voice-words")?.textContent).toContain("this idea");
+});
+
+it("explains a missing key before requesting mic access and lets the user save audio locally", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ available: false })));
+  vi.mocked(voice.startRecording).mockImplementation(async (_, c) => ({ stop: () => c.onStopped(draft) }));
+  const el = await render(<Dictation noteId="target" onInsert={async () => {}} />);
+  await click(el.querySelector('[title="Dictate"]'));
+  expect(voice.startRecording).not.toHaveBeenCalled();
+  expect(el.querySelector('[role="alert"]')?.textContent).toContain("OPENAI_API_KEY in .env.local");
+  expect(el.querySelector(".voice-setup a")?.getAttribute("href")).toBe("#/recovery");
+  await click(el.querySelector(".voice-setup button"));
+  expect(voice.startRecording).toHaveBeenCalledOnce();
+  await click(el.querySelector('[title="Stop and save"]'));
+  expect(voice.transcribeDraft).not.toHaveBeenCalled();
+  expect(el.querySelector('[title="Dictate"]')).toBeTruthy();
+});
+
+it("allows canceling the mic permission wait and ignores late results", async () => {
+  let finish!: (c: {stop(): void}) => void;
+  const stop = vi.fn();
+  vi.mocked(voice.startRecording).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const el = await render(<Dictation noteId="target" onInsert={async () => {}} />);
+  await click(el.querySelector('[title="Dictate"]'));
+  expect(el.textContent).toContain("Allow microphone access");
+  await click(el.querySelector('[aria-label="Cancel microphone"]'));
+  expect(vi.mocked(voice.startRecording).mock.calls[0][1].signal?.aborted).toBe(true);
+  await act(async () => finish({ stop }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(el.querySelector('[title="Dictate"]')).toBeTruthy();
 });

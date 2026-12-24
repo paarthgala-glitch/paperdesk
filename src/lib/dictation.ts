@@ -77,9 +77,17 @@ export async function recoverInterruptedRecordings(): Promise<number> {
 export async function startRecording(noteId: string, callbacks: {
   onStopped: (draft: DictationDraft) => void;
   onError: (error: unknown) => void;
+  signal?: AbortSignal;
 }): Promise<{ stop(): void; stream?: MediaStream }> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error("Microphone recording needs HTTPS and a supported browser. You can upload an audio file instead.");
+  const signal = callbacks.signal;
+  signal?.throwIfAborted();
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // getUserMedia has no cancel API. Release any stream granted after closing the prompt.
+  if (signal?.aborted) {
+    stream.getTracks().forEach(track => track.stop());
+    throw signal.reason;
+  }
   const d = db();
   let recorder: MediaRecorder;
   try {

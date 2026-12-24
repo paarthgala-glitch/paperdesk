@@ -99,3 +99,49 @@ it("applies chat overrides to the paid request without changing the defaults or 
   expect(settings.preferences).toEqual(defaultPreferences);
   expect(settings.spend).toEqual([{ calls: 1, model: "gpt-6.2-sol", nanos: 700_000, unpriced: 0 }]);
 });
+
+it("keeps old limits as defaults and merges independent device changes without accepting invalid limits", async () => {
+  env.AI_LIMITS = "12,3,0";
+  env.VOICE_LIMIT = "6";
+  expect((await overview(env)).limits).toEqual({ quick: 12, deeper: 3, web: 0, voice: 6 });
+  expect((await request({ limits: { quick: 1 } }, "ai/settings", "bad")).status).toBe(401);
+  for (const limits of [null, {}, [], { quick: 10001 }, { voice: 1001 }, { deeper: -1 }, { web: 0.1 },
+    { quick: "20" }, { voice: null }, { quick: 1, other: 4 }]) {
+    expect((await request({ limits })).status).toBe(400);
+  }
+  const changes = await Promise.all([request({ limits: { quick: 0 } }), request({ limits: { voice: 42 } }), request(defaultPreferences)]);
+  expect(changes.map(r => r.status)).toEqual([200, 200, 200]);
+  expect((await overview({ ...env, AI_LIMITS: "3,3,3", VOICE_LIMIT: "1" })).limits)
+    .toEqual({ quick: 0, deeper: 3, web: 0, voice: 42 });
+});
+
+it("enforces the saved limits on each paid route and never resets today's counters on save", async () => {
+  const upstream = vi.fn(async (url: string) => url.endsWith("/transcriptions") ?
+    Response.json({ text: "Voice", usage: { seconds: 2 } }) :
+    new Response('data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'));
+  vi.stubGlobal("fetch", upstream);
+  const speak = () => handleRequest(new Request("https://paperdesk.test/api/transcribe", {
+    method: "POST", headers: { authorization: "Bearer " + key, "content-type": "audio/webm" }, body: "sample",
+  }), env);
+  const ask = () => request({ task: "ask", prompt: "hi" }, "ai");
+  const limits = { quick: 1, deeper: 0, web: 0, voice: 1 };
+  expect((await request({ limits })).status).toBe(200);
+  expect(await (await ask()).text()).toContain("done");
+  expect((await speak()).status).toBe(200);
+  expect((await ask()).status).toBe(429);
+  expect((await speak()).status).toBe(429);
+  for (const body of [{ task: "ask", model: "deeper" }, { task: "ask", web: true }, { task: "classify" }]) {
+    expect((await request({ ...body, prompt: "hi" }, "ai")).status).toBe(429);
+  }
+  expect((await request({ title: "An article", allowAi: true }, "free-copy")).status).toBe(429);
+  expect(upstream).toHaveBeenCalledTimes(2);
+  await request({ limits: { quick: 0, voice: 2 } });
+  const report = await (await request(undefined, "ai/usage")).json();
+  expect(report).toMatchObject({ quick: { used: 1, limit: 0 }, voice: { used: 1, limit: 2 } });
+  expect((await speak()).status).toBe(200);
+  expect((await speak()).status).toBe(429);
+  await request({ limits: { quick: 2 } });
+  expect(await (await ask()).text()).toContain("done");
+  expect((await ask()).status).toBe(429);
+  expect(upstream).toHaveBeenCalledTimes(4);
+});

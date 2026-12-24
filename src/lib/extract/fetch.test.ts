@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const token = vi.hoisted(() => ({ value: null as string | null }));
-vi.mock("../auth", () => ({ getAccessToken: async () => token.value }));
 
 import { fetchPage } from "./fetch";
 
@@ -9,24 +7,23 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 describe("fetchPage", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
-  beforeEach(() => { fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock); token.value = null; });
+  beforeEach(() => { fetchMock = vi.fn(); vi.stubGlobal("fetch", fetchMock); });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("calls /api/fetch with the encoded URL and the access token", async () => {
-    token.value = "tok123";
+  it("calls /api/fetch with the encoded URL without sending a password", async () => {
     fetchMock.mockResolvedValue(json({ html: "<p>hi</p>", url: "https://example.com/final", contentType: "text/html" }));
     const r = await fetchPage("https://example.com/a?b=1&c=2");
     expect(r).toEqual({ html: "<p>hi</p>", url: "https://example.com/final" });
     const [u, init] = fetchMock.mock.calls[0];
     expect(u).toBe("/api/fetch?url=" + encodeURIComponent("https://example.com/a?b=1&c=2"));
-    expect(init.headers.Authorization).toBe("Bearer tok123");
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
   });
 
   it("sends no Authorization header in local mode", async () => {
     fetchMock.mockResolvedValue(json({ html: "x", url: "" }));
     const r = await fetchPage("example.com/a");
     expect(r.url).toBe("https://example.com/a");
-    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    expect(fetchMock.mock.calls[0][1].credentials).toBe("omit");
   });
 
   it("maps network failure, 404 and non-JSON replies to no-server", async () => {

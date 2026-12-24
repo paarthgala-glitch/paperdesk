@@ -647,6 +647,8 @@ body:has(.rd-undo) .ui .update { bottom: calc(96px + 64px + env(safe-area-inset-
 .ui .ai-panel .ai-fields, .ui .ai-panel .ai-totals { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 .ui .ai-panel .ai-fields { margin: 0 0 10px; padding: 0; border: 0; }
 .ui .ai-fields :is(select, input), .ui .ai-fields .field { min-width: 0; width: 100%; }
+.ui .ai-panel .ai-limits { border-top: 1px solid var(--rule); padding-top: 18px; }
+.ui .ai-panel .ai-limits .ai-fields { margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr)); }
 .ui .ai-panel .ai-totals { border: 1px solid var(--rule); border-radius: 12px; padding: 16px; background: var(--surface); font-size: 13px; color: var(--muted); }
 .ui .ai-totals strong { display: block; font-size: 21px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .ui .ai-panel form .adv { margin: 12px 0 16px; }

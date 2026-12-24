@@ -1,0 +1,219 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AiResult } from "../lib/ai";
+import type { Doc, Note } from "../lib/types";
+import { docToText, markdownToDoc, titleFromText } from "../lib/notesMarkdown";
+import { Answer } from "./Answer";
+import { ChatInput, useChatOptions } from "./ChatInput";
+import { askAi, newNote, saveNote, useAiSettings } from "./deps";
+import { Icon } from "./icons";
+import { aiProblem } from "./notesAi";
+import { toast } from "./toast";
+import "./home-chat.css";
+
+type Library = { docs: Doc[]; notes: Note[] };
+type Turn = { question: string; source?: string; text: string; result?: AiResult; error?: string };
+type Chat = { turns: Turn[]; draft: string; source: string };
+const emptyChat = (): Chat => ({ turns: [], draft: "", source: "" });
+
+export function HomeChat(props: Library) {
+  const [open, setOpen] = useState(false);
+  const [visited, setVisited] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  function close() {
+    setOpen(false);
+    button.current?.focus({ preventScroll: true });
+  }
+  return <div className="home-chat">
+    <button className="hc-launch" ref={button} aria-haspopup="dialog" aria-expanded={open}
+      aria-label={open ? "Minimize AI chat" : "Open AI chat"} title={open ? "Minimize" : "Ask Paperdesk AI"}
+      onClick={() => { setVisited(true); setOpen(!open); }}>
+      <Icon name={open ? "x" : "sparkles"} />
+    </button>
+    {visited && <ChatCard {...props} open={open} close={close} />}
+  </div>;
+}
+
+function ChatCard({ docs, notes, open, close }: Library & { open: boolean; close: () => void }) {
+  const ai = useAiSettings();
+  const [options, setOptions] = useChatOptions(ai);
+  const [web, setWeb] = useState(false);
+  const [chat, setChat] = useState(emptyChat);
+  const [recent, setRecent] = useState<Chat[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const { turns, draft, source } = chat;
+  const item = source.startsWith("note:") ? notes.find(n => n.id === source.slice(5)) : docs.find(d => "doc:" + d.id === source);
+  const sourceTitle = item && (item.title || titleFromText(item.text) || "Untitled");
+  const hasChoices = docs.length > 0 || notes.length > 0;
+  const panel = useRef<HTMLDivElement>(null);
+  const update = (patch: Partial<Chat>) => setChat(c => ({ ...c, ...patch }));
+
+  useEffect(() => () => { request.current?.abort(); }, []);
+  // Keep the composer above the on-screen keyboard on mobile browsers that pan the viewport.
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    function fit() {
+      if (!viewport) return;
+      const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+      panel.current?.style.setProperty("--hc-covered", covered + "px");
+      panel.current?.style.setProperty("--hc-height", viewport.height + "px");
+    }
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    };
+  }, [open]);
+  useLayoutEffect(() => {
+    if (!open || historyOpen) return;
+    follow.current = true;
+    input.current?.focus({ preventScroll: true });
+  }, [open, historyOpen]);
+  useLayoutEffect(() => {
+    const area = log.current;
+    if (area && follow.current) area.scrollTop = area.scrollHeight;
+  }, [turns, open, historyOpen]);
+
+  function switchChat(next = emptyChat()) {
+    if (busy) return;
+    const others = recent.filter(c => c !== next);
+    setRecent(turns.length || draft.trim() ? [chat, ...others].slice(0, 10) : others);
+    setChat(next);
+    setWeb(false);
+    setHistoryOpen(false);
+    follow.current = true;
+    input.current?.focus({ preventScroll: true });
+  }
+
+  async function send() {
+    const question = draft.trim();
+    if (!question || request.current || (source && !item)) return;
+    const controller = new AbortController();
+    request.current = controller;
+    follow.current = true;
+    setBusy(true);
+    const turn = { question, source: sourceTitle, text: "" };
+    update({ draft: "", turns: [...turns, turn] });
+    function patch(change: Partial<Turn>) {
+      if (request.current !== controller) return;
+      setChat(c => ({ ...c, turns: [...c.turns.slice(0, -1), { ...c.turns[c.turns.length - 1], ...change }] }));
+    }
+    const history = turns.filter(t => t.result).slice(-6).flatMap(t => [
+      { role: "user" as const, text: t.question },
+      { role: "assistant" as const, text: t.text.slice(0, 8000) },
+    ]);
+    try {
+      const result = await askAi({
+        task: source.startsWith("note:") ? "ask-note" : "ask", prompt: question, history,
+        context: item ? [{ label: source.startsWith("note:") ? "Note" : "Article", title: sourceTitle, text: item.text.slice(0, 60000) }] : [],
+        ...options, web, signal: controller.signal,
+      }, text => patch({ text }));
+      patch({ result, text: result.text });
+    } catch (e) {
+      patch({ error: controller.signal.aborted ? "Stopped." : aiProblem(e).message });
+    } finally {
+      request.current = null;
+      setBusy(false);
+    }
+  }
+
+  if (!open) return null;
+  return <div className="hc-card" ref={panel} role="dialog" aria-label="Paperdesk AI" onKeyDown={e => {
+    if (e.key === "Escape") { e.stopPropagation(); if (historyOpen) setHistoryOpen(false); else close(); }
+  }}>
+    <header className="hc-head">
+      <img alt="" width="36" height="36" src="/icons/margin-note.svg" />
+      <div><strong>Paperdesk AI</strong><small>Reading assistant</small></div>
+      <button title="New chat" aria-label="New chat" disabled={busy} onClick={() => switchChat()}><Icon name="plus" /></button>
+      <button title="Recent chats" aria-label="Recent chats" disabled={busy} aria-pressed={historyOpen}
+        onClick={() => setHistoryOpen(!historyOpen)}><Icon name="history" /></button>
+      <button title="Close" aria-label="Close AI chat" onClick={close}><Icon name="x" /></button>
+    </header>
+    {historyOpen ? <div className="hc-log hc-history">
+      <strong>Recent chats</strong>
+      <p>Chats stay here until you leave Home. Save replies as notes to keep them.</p>
+      {recent.map((c, i) => <button key={i} onClick={() => switchChat(c)}><Icon name="bubble" />
+        <span>{c.turns[0]?.question || c.draft}</span></button>)}
+      <button onClick={() => setHistoryOpen(false)}><Icon name="back" />Back to chat</button>
+    </div> : <>
+      <div className="hc-log" ref={log} role="log" aria-label="Conversation" onScroll={e => {
+        const area = e.currentTarget;
+        follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 55;
+      }}>
+        {!turns.length && <div className="hc-intro">
+          <span><Icon name="sparkles" /></span>
+          <h2>What are you curious about?</h2>
+          <p>{item ? "Ask a question about your selection." : hasChoices ? "Ask anything, or choose an article or note below." : "Ask a question or try one of these ideas."}</p>
+          {(item ? ["Summarize the key ideas", "Quiz me on this", "Explain it in simple terms"] :
+            ["Help me plan my reading", "How can I remember more of what I read?", "Help me outline a note"]).map(q =>
+            <button key={q} onClick={() => { update({ draft: q }); input.current?.focus(); }}>{q}</button>)}
+        </div>}
+        {turns.map((turn, i) => <div className="hc-turn" key={i}>
+          <div className="hc-question"><div>{turn.source && <small>{turn.source}</small>}{turn.question}</div><span className="personal-avatar">P</span></div>
+          <div className="hc-answer">
+            <img src="/icons/margin-note.svg" width="25" height="25" alt="" />
+            <div><b>Paperdesk AI</b> <small>{turn.result?.modelName}</small>
+              {turn.text && <Answer text={turn.text} />}
+              {turn.result ? <ReplyActions turn={turn} /> : turn.error ?
+                <p role="status">{turn.error} <button onClick={() => { update({ draft: turn.question }); input.current?.focus(); }}>Edit question</button></p>
+                : !turn.text && <p role="status">Thinking…</p>}
+            </div>
+          </div>
+        </div>)}
+      </div>
+      <form className="hc-compose" onSubmit={e => { e.preventDefault(); void send(); }}>
+        {(hasChoices || source) && <div className="hc-context">
+          <Icon name={source.startsWith("note:") ? "note" : "book"} />
+          <select aria-label="Chat reference" value={item ? source : ""} onChange={e => update({ source: e.target.value })}>
+            <option value="">Choose an article or note</option>
+            {docs.length > 0 && <optgroup label="Articles">{docs.map(d => <option key={d.id} value={"doc:" + d.id}>{d.title || "Untitled article"}</option>)}</optgroup>}
+            {notes.length > 0 && <optgroup label="Notes">{notes.map(n => <option key={n.id} value={"note:" + n.id}>{n.title || titleFromText(n.text) || "Untitled note"}</option>)}</optgroup>}
+          </select>
+          {source && <button type="button" aria-label="Remove reference" onClick={() => update({ source: "" })}><Icon name="x" /></button>}
+        </div>}
+        {source && !item && <p role="alert">This item is unavailable. Choose another or remove it.</p>}
+        <ChatInput alwaysExpanded input={input} options={options} onOptions={setOptions} draft={draft} onDraft={draft => update({ draft })}
+          placeholder="Message Paperdesk AI…" busy={busy} stop={() => request.current?.abort()} web={web} toggleWeb={() => setWeb(!web)} />
+        <small>{!ai.enabled ? <a href="#/settings?section=ai">Turn on AI in Settings</a> :
+          !ai.available ? <a href="#/settings?section=ai">Check OpenAI setup in Settings</a> :
+          item ? "Your chat and selected text are sent to OpenAI." : "Only this conversation is sent to OpenAI."}</small>
+      </form>
+    </>}
+  </div>;
+}
+
+function ReplyActions({ turn }: { turn: Turn }) {
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const result = turn.result!;
+  async function save() {
+    setSaving(true);
+    try {
+      const sources = result.sources.map(s => s.url).join("\n");
+      const doc = markdownToDoc(result.text + (sources ? "\n\n" + sources : ""));
+      const note = await saveNote({ ...newNote(), title: titleFromText(turn.question), doc, text: docToText(doc) });
+      if (!note) throw new Error();
+      setSaved(true);
+      toast("Saved to Notes");
+    } catch { toast("Couldn’t save the note. Please try again.", true); }
+    finally { setSaving(false); }
+  }
+  return <>
+    {result.incomplete && <p>Answer cut short. Ask to continue.</p>}
+    {result.sources.map((s, i) => <a key={i} href={s.url} target="_blank" rel="noopener noreferrer">{s.title || s.url} ↗</a>)}
+    <div className="hc-actions">
+      <button onClick={async () => {
+        try { await navigator.clipboard.writeText(result.text); toast("Copied"); }
+        catch { toast("Couldn’t copy the reply.", true); }
+      }}><Icon name="copy" />Copy</button>
+      <button disabled={saving || saved} onClick={() => void save()}><Icon name={saved ? "check" : "note"} />{saved ? "Saved" : "Save as note"}</button>
+    </div>
+  </>;
+}

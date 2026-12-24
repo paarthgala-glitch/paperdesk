@@ -11,8 +11,6 @@ if (existing !== undefined) {
   const text = `# Optional OpenAI settings. Never commit or share this file.
 OPENAI_API_KEY=
 OPENAI_TRANSCRIPTION_MODEL=gpt-transcribe
-VOICE_LIMIT=20
-AI_LIMITS=80,5,4
 `;
   await writeFile(path, text, { flag: 'wx', mode: 0o600 });
   await chmod(path, 0o600);

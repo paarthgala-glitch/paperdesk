@@ -70,14 +70,52 @@ try {
   assert.equal(access.status, 200); assert.equal((await access.json()).mode, 'private');
   assert.equal(access.headers.get('cache-control'), 'no-store');
   assert.equal(access.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
+  // Browser sessions use the same password but only send it during sign-in.
+  const browser = { 'x-paperdesk': '1', 'sec-fetch-site': 'same-origin' };
+  const session = (headers, method = 'GET', path = '/api/session') => fetch(backend.url + path, { method, headers });
+  const credentials = { ...browser, ...headers };
+  assert.equal((await session(browser)).status, 401);
+  assert.equal((await session({ ...browser, authorization: 'Bearer incorrect' }, 'POST')).status, 401);
+  assert.equal((await session({ ...credentials, 'sec-fetch-site': 'cross-site' }, 'POST')).status, 401);
+  const login = await session({ ...credentials, 'x-paperdesk-remember': '1' }, 'POST');
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie');
+  assert.match(cookie, /^__Host-paperdesk=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000$/);
+  assert.ok(!cookie.includes(key));
+  const signedIn = { ...browser, cookie: cookie.split(';')[0] };
+  assert.equal((await session(signedIn)).status, 200);
+  assert.equal((await session(signedIn, 'POST')).status, 401);
+  assert.equal((await session({ cookie: signedIn.cookie })).status, 401);
+  assert.equal((await session({ ...signedIn, 'sec-fetch-site': 'cross-site' })).status, 401);
+  assert.equal((await session(signedIn, 'GET', '/api/ai/usage')).status, 200);
+  const phone = await session(credentials, 'POST');
+  assert.doesNotMatch(phone.headers.get('set-cookie'), /Max-Age/);
+  const mobile = { ...browser, cookie: phone.headers.get('set-cookie').split(';')[0] };
+  assert.notEqual(mobile.cookie, signedIn.cookie);
+  assert.equal((await fetch(backend.url + '/api/sync', {
+    method: 'POST', headers: { ...mobile, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'pull', after: 0, library: '' }),
+  })).status, 200);
+  const logout = await session(signedIn, 'POST', '/api/logout');
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await session(signedIn)).status, 401);
+  assert.equal((await session(mobile)).status, 200);
   const aiSettings = () => fetch(backend.url + '/api/ai/settings', { headers }).then(r => r.json());
   assert.equal((await fetch(backend.url + '/api/ai/settings')).status, 401);
   const models = { ...(await aiSettings()).preferences, quick: 'gpt-6.2-sol', budgetCents: 529 };
   assert.equal((await fetch(backend.url + '/api/ai/settings', {
     method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(models),
   })).status, 200);
+  const limits = { quick: 6, deeper: 12, web: 7, voice: 0 };
+  assert.equal((await fetch(backend.url + '/api/ai/settings', {
+    method: 'POST', headers: { ...mobile, 'content-type': 'application/json' }, body: JSON.stringify({ limits }),
+  })).status, 200);
+  assert.deepEqual((await aiSettings()).limits, limits);
   const usage = await fetch(backend.url + '/api/ai/usage', { headers });
-  assert.equal(usage.status, 200); assert.equal((await usage.json()).quick.used, 7);
+  assert.equal(usage.status, 200);
+  const counters = await usage.json();
+  assert.deepEqual(counters.quick, { used: 7, limit: 6 });
+  assert.deepEqual(counters.voice, { used: 2, limit: 0 });
   const voice = await fetch(backend.url + '/api/transcribe', { method: 'POST', headers: { ...headers, 'content-type': 'audio/webm' }, body: 'synthetic audio' });
   assert.equal(voice.status, 503); assert.equal((await voice.json()).code, 'not-set-up');
   assert.equal((await fetch(backend.url + '/api/transcribe', { method: 'POST', body: 'synthetic' })).status, 401);
@@ -105,7 +143,9 @@ try {
   assert.equal((await (await sync(first)).json()).changes.length, 2);
   assert.doesNotMatch(backend.output(), new RegExp(key));
   await backend.stop(); backend = await start();
+  assert.equal((await session(mobile)).status, 200);
   assert.deepEqual((await aiSettings()).preferences, models);
+  assert.deepEqual((await aiSettings()).limits, limits);
   assert.equal((await (await fetch(backend.url + '/api/ai/usage', { headers })).json()).quick.used, 7);
   const restored = await (await sync({ ...first, library: initial.library, after: 8 })).json();
   assert.equal(restored.library, initial.library);
@@ -119,6 +159,9 @@ try {
     return (await res.json()).revisions[0];
   }));
   assert.deepEqual(attempts.sort(), [0, 10]);
+  await backend.stop();
+  backend = await start({ READER_ACCESS_KEY: key + '-rotated' });
+  assert.equal((await session(mobile)).status, 401);
   await backend.stop();
   const other = new DatabaseSync(join(dir, 'library.sqlite'));
   other.exec("UPDATE identity SET id='wrong-library'");

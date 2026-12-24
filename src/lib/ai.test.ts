@@ -3,15 +3,12 @@ import type { AiSettings } from "./types";
 
 const state = vi.hoisted(() => ({
   ai: { enabled: true, engine: "openai", model: "quick", effort: "auto", country: "GB" } as AiSettings,
-  token: "tok-1" as string | null,
-  cloud: false,
 }));
 
 vi.mock("./repo", async () => {
   const DEFAULT_SETTINGS = { ai: { enabled: true, engine: "openai", model: "quick", effort: "auto", country: "" } };
   return { DEFAULT_SETTINGS, getSettings: async () => ({ ...DEFAULT_SETTINGS, ai: state.ai }) };
 });
-vi.mock("./auth", () => ({ getAccessToken: async () => state.token, isCloudConfigured: () => state.cloud, supabase: null }));
 vi.mock("./useLive", () => ({ useLive: () => ({ ai: state.ai }) }));
 
 import { AiError, askAi, chatGptText, CHATGPT_MAX_CHARS, classifyDoc, copyForChatGpt, findFreeCopy, refreshUsage, resetAiUsageCache } from "./ai";
@@ -35,8 +32,6 @@ const usageReply = () => json({ quick: { used: 1, limit: 80 }, deeper: { used: 0
 
 beforeEach(() => {
   state.ai = { enabled: true, engine: "openai", model: "quick", effort: "auto", country: "GB" };
-  state.token = "tok-1";
-  state.cloud = false;
   resetAiUsageCache();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -49,7 +44,7 @@ describe("askAi", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("streams the answer with settings defaults and the access token", async () => {
+  it("streams the answer with settings defaults without sending a password", async () => {
     mockFetch((url) =>
       url === "/api/ai/usage"
         ? usageReply()
@@ -60,7 +55,7 @@ describe("askAi", () => {
     expect(seen).toEqual(["Hel", "Hello"]);
     expect(out).toEqual({ text: "Hello", sources: [{ title: "A", url: "https://a.example/" }], engine: "openai", modelName: "GPT-6 Luna" });
     const call = calls.find((c) => c.url === "/api/ai")!;
-    expect((call.init.headers as Record<string, string>).Authorization).toBe("Bearer tok-1");
+    expect(new Headers(call.init.headers).has("authorization")).toBe(false);
     expect(JSON.parse(String(call.init.body))).toEqual({
       task: "ask",
       prompt: "hi",

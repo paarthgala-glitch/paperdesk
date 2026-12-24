@@ -1,6 +1,6 @@
 # Paperdesk
 
-Paperdesk saves your articles, highlights, notes and reading position locally. It works without a sign-in. OpenAI is optional for text assistance and voice transcription.
+Paperdesk saves your articles, highlights, notes and reading position locally. Localhost works without sign-in. The hosted app requires your Paperdesk password. OpenAI is optional for text assistance and voice transcription.
 
 ## Deploy from GitHub
 
@@ -8,7 +8,7 @@ Connect the same GitHub repository to Railway and Vercel. Keep the root director
 
 ## One library on Mac and phone
 
-Follow [the deployment guide](./DEPLOYMENT.md) to connect the Vercel app to the Railway backend and Neon Postgres. Generate the private link once, open it on each device and choose **Settings → Sync → Turn on sync**. If your Mac library already lives on localhost, restart the local server after generating the link, then turn on sync at the original Mac address. Your existing items will upload automatically. Only Railway needs the Neon connection string. Local use without sync needs no hosted services.
+Follow [the deployment guide](./DEPLOYMENT.md) to connect the Vercel app to the Railway backend and Neon Postgres. Sign in with your Railway `READER_ACCESS_KEY` on each trusted device and choose **Settings → Sync → Turn on sync**. If your Mac library already lives on localhost, restart the local server after configuring localhost sync, then turn on sync at the original Mac address. Your existing items will upload automatically. Only Railway needs the Neon connection string. Local use without sync needs no hosted services.
 
 ## Run locally
 
@@ -45,7 +45,8 @@ Notes need no article, account, network, API key or cloud database. Earlier note
 - Highlight passages, add article notes, and resume your reading position.
 - Each item has its own page (**Details** in the library) with its facts, highlights and notepad. Its **Edit** tab changes the title, author, cover, genre, folder, tags and summary.
 - Tap the microphone in a new note, a note editor or an AI question. The glyphs react to your voice. Stopping sends the saved recording for transcription. You can edit a dictated question before sending it. The plus button uploads audio.
-- In **Ask AI** or **Ask this note**, focus the question field and open the model menu to use a preset or a specific OpenAI model for that chat. Tap the bars to cycle thinking effort. Named models use the selected preset’s request allowance. Web search uses the web allowance. Your defaults stay in Settings.
+- On **Home**, tap the orange sparkle button beside Search or above the phone navigation to open **Paperdesk AI**. Choose a saved article or note to include its text with your question. Follow-ups include recent messages. Minimize and reopen the card to continue chatting. Chats are cleared when you leave Home or reload. Use **Save as note** to keep a reply.
+- In **Paperdesk AI**, **Ask AI** or **Ask this note**, focus the question field and open the model menu to use a preset or a specific OpenAI model for that chat. Tap the bars to cycle thinking effort. Named models use the selected preset’s request allowance. Web search uses the web allowance. Your defaults stay in Settings.
 - Recordings stop at two minutes or 1 MB, and uploaded audio must be two minutes or shorter. Audio and transcript copies remain in Recovery on this device for retry/download.
 - Only audio you submit for transcription and content you send to AI go to OpenAI; saving ordinary notes does not send them to OpenAI.
 - Cached articles and notes work offline. OpenAI and new article downloads need the server and internet.
@@ -76,6 +77,8 @@ The built server binds to `127.0.0.1` and accepts only its localhost/loopback Ho
 In **Settings → AI and voice**, choose a model for Quick, Deeper, web search, automatic sorting and dictation. Save the presets and an optional USD monthly budget. The spending panel shows estimated costs by model. Use **Set starting credit balance** to enter your current [OpenAI balance](https://platform.openai.com/settings/organization/billing/overview). Update this amount after top-ups, expiring credits or charges outside Paperdesk. No OpenAI administrator key is needed.
 
 Estimates begin with calls made through this version of the server. They use reported token counts, search calls and transcription usage at [standard rates](https://developers.openai.com/api/docs/pricing). Missing usage, network interruptions, pricing changes and discounts can cause differences. Check [OpenAI usage](https://platform.openai.com/usage) for actual charges. Monthly spend resets at 00:00 UTC on the first day. The credit estimate carries over. Local and hosted servers keep separate totals.
+
+In **Settings → AI and voice → Daily request limits**, edit Quick, Deeper, Web search and Voice, then click **Save daily limits**. Changes apply to the next request on every device using that backend. Set a category to 0 to block it. Editing the limits keeps today’s usage intact.
 
 Daily OpenAI attempt counters persist in the ignored `.reader-data/usage.json` file. Limits default to 80 Quick, 5 Deeper, 4 web searches and 20 voice attempts per UTC day. Failed provider requests and retries count too. This is a request allowance, not a dollar spending cap. Restarting preserves the counts. Corrupt/unwritable usage storage blocks paid calls instead of resetting limits.
 

@@ -1,6 +1,7 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { FetchError } from "./errors";
 import { requireLocalRequest } from "./localAccess";
+import { database } from "./postgres";
 
 export interface AuthEnv {
   LOCAL_ONLY?: string;
@@ -18,14 +19,74 @@ export function checkAuthConfig(env: AuthEnv): void {
   }
 }
 
+const COOKIE = "__Host-paperdesk";
+const attributes = "; Path=/; Secure; HttpOnly; SameSite=Strict";
+const unauthorized = () => new FetchError("unauthorized", "Sign in to Paperdesk to continue.");
+
+function checkPassword(request: Request, expected: string) {
+  const supplied = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") || "")?.[1] || "";
+  const hash = (value: string) => createHash("sha256").update(value).digest();
+  if (!timingSafeEqual(hash(expected), hash(supplied))) throw unauthorized();
+}
+
+// Require a non-simple header on every cookie-authorized request. The API never grants CORS.
+function checkBrowser(request: Request) {
+  const site = request.headers.get("sec-fetch-site");
+  if (request.headers.get("x-paperdesk") !== "1" || (site && site !== "same-origin")) throw unauthorized();
+}
+
+// Store only a digest. Rotating the Railway key invalidates every session.
+function digest(token: string, key: string) {
+  return createHmac("sha256", key).update("paperdesk-session:" + token).digest("hex");
+}
+function sessionId(request: Request, key: string) {
+  const cookie = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(COOKIE + "="));
+  const token = cookie?.slice(COOKIE.length + 1);
+  return token && /^[A-Za-z0-9_-]{43}$/.test(token) ? digest(token, key) : null;
+}
+
+async function sessionExpiry(request: Request, env: AuthEnv, key: string): Promise<number> {
+  checkBrowser(request);
+  const id = sessionId(request, key);
+  if (!id || !env.NEON_DATABASE_URL) throw unauthorized();
+  const sql = database(env.NEON_DATABASE_URL);
+  const [row] = await sql`SELECT expires FROM reader_sessions WHERE id = ${id} AND expires > ${Date.now()}`;
+  if (!row) throw unauthorized();
+  return Number(row.expires);
+}
+
+export async function browserSession(request: Request, env: AuthEnv, action: "login" | "check" | "logout") {
+  const key = env.READER_ACCESS_KEY?.trim();
+  if (env.LOCAL_ONLY === "true" || !key || !env.NEON_DATABASE_URL) throw unauthorized();
+  checkBrowser(request);
+  if (action === "check") return { expires: await sessionExpiry(request, env, key) };
+  const sql = database(env.NEON_DATABASE_URL);
+  const previous = sessionId(request, key);
+  if (action === "logout") {
+    if (previous) await sql`DELETE FROM reader_sessions WHERE id = ${previous}`;
+    return { expires: 0, cookie: COOKIE + "=" + attributes + "; Max-Age=0" };
+  }
+  // A session can never mint another session without supplying the password.
+  checkPassword(request, key);
+  const remember = request.headers.get("x-paperdesk-remember") === "1";
+  const seconds = remember ? 30 * 86400 : 12 * 3600;
+  const expires = Date.now() + seconds * 1000;
+  const token = randomBytes(32).toString("base64url");
+  await sql.begin(async tx => {
+    await tx`DELETE FROM reader_sessions WHERE expires <= ${Date.now()} OR id = ${previous}`;
+    await tx`INSERT INTO reader_sessions (id, expires) VALUES (${digest(token, key)}, ${expires})`;
+  });
+  return { expires, cookie: COOKIE + "=" + token + attributes + (remember ? "; Max-Age=" + seconds : "") };
+}
+
 export async function requireUser(request: Request, env: AuthEnv): Promise<void> {
   checkAuthConfig(env);
   if (env.LOCAL_ONLY === "true") { requireLocalRequest(request); return; }
   const expected = env.READER_ACCESS_KEY?.trim();
   if (!expected) return; // Local development only. Deployed adapters require a private key.
-  const supplied = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") || "")?.[1] || "";
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  if (!timingSafeEqual(hash(expected), hash(supplied))) throw new FetchError("unauthorized", "Connect this device using your library's private setup link.");
+  // The localhost sync bridge still authenticates directly, without browser cookies.
+  if (request.headers.has("authorization")) return checkPassword(request, expected);
+  await sessionExpiry(request, env, expected);
 }
 
-export const resetAuthCache = () => {}; // Device keys are checked on every request.
+export const resetAuthCache = () => {}; // Credentials are checked on every request.

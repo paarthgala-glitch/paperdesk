@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { db, onLocalWrite } from "./db";
 import { synchronize, type Transport } from "./syncEngine";
-import { apiFetch, getApiKey, isLocalReader, subscribeApi } from "./workspace";
+import { apiFetch, canOpenWorkspace, subscribeApi } from "./workspace";
 
 const ENABLED = "reader:sync-enabled";
 const LAST = "reader:last-sync";
@@ -23,7 +23,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let started = false, pending = false, failures = 0;
 const visible = () => document.visibilityState !== "hidden";
 function schedule(delay = 0) {
-  if (!started || !state.enabled) return;
+  if (!started || !state.enabled || !canOpenWorkspace()) return;
   clearTimeout(timer);
   if (active) { pending = true; return; }
   timer = setTimeout(() => void syncNow(), delay);
@@ -44,23 +44,21 @@ function refresh() {
 }
 
 export async function syncNow() {
-  if (!started || !state.enabled) return;
+  if (!started || !state.enabled || !canOpenWorkspace()) return;
   if (active) { pending = true; return; }
   clearTimeout(timer);
   const controller = new AbortController();
   active = controller;
-  const key = getApiKey();
   update({ busy: true, error: "" });
   const send: Transport = async request => {
     controller.signal.throwIfAborted();
-    if (!isLocalReader() && !key) throw new Error("Open your private setup link to reconnect.");
     const response = await apiFetch("/api/sync", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
       redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]),
-    }, key);
+    });
     const data = await response.json().catch(() => null);
     controller.signal.throwIfAborted();
-    if (!response.ok || !data) throw new Error(response.status === 401 ? "Check the private setup key on this device."
+    if (!response.ok || !data) throw new Error(response.status === 401 ? "Sign in again to sync this device."
       : typeof data?.error === "string" ? data.error : "Check the connection to your sync server.");
     return data;
   };

@@ -1,8 +1,8 @@
 # Neon Postgres, Railway backend and Vercel frontend
 
-Paperdesk keeps offline copies on your Mac and phone. Railway reads and writes one shared library and daily AI usage counters in Neon. Vercel serves the frontend and forwards API calls. Each device connects once with a private link. There is no account or sign-in screen.
+Paperdesk keeps offline copies on your Mac and phone. Railway reads and writes one shared library and daily AI usage counters in Neon. Vercel serves the frontend and forwards API calls. The hosted site requires a single Paperdesk password. Localhost opens directly.
 
-## 1. Prepare Neon and the private API key
+## 1. Prepare Neon and your Paperdesk password
 
 Create a dedicated database in a Neon project near your Railway service. In **Connect**, select the database and role, enable **Connection pooling** and copy the full PostgreSQL connection string. Keep the TLS options. Add it to **Railway → backend service → Variables** as `NEON_DATABASE_URL`. Keep this secret out of Git, Vercel, browser settings and all `VITE_*` variables. The role needs permission to create tables in the selected schema. Paperdesk creates its tables automatically.
 
@@ -12,7 +12,7 @@ See the [Neon connection guide](https://neon.com/docs/connect/connect-from-any-a
 
 Skip this section for a new deployment. If you have already synced to SQLite, export a backup on each device, stop the old backend and back up the volume. Keep the same private key and attach the old volume for the **first** launch with an empty Neon database. Paperdesk imports `library.sqlite` and today's `usage.json` counts in one transaction. It preserves the library ID and revisions and leaves the old files intact. Verify the data on both devices before detaching the volume. Keep the backup. Later starts never overwrite an initialized database from SQLite. A conflicting library ID or newer SQLite cursor blocks startup.
 
-### Private device key
+### Paperdesk password
 
 Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ npm ci
 npm run setup:hosted
 ```
 
-This creates `.reader-data/hosted-access.env`, ignored by Git and excluded from both hosting uploads. Open that file locally and copy its `READER_ACCESS_KEY` into Railway Variables. Do not put it in a frontend environment variable. The command keeps an existing key unchanged.
+This creates `.reader-data/hosted-access.env`, ignored by Git and excluded from both hosting uploads. Open that file locally and copy its `READER_ACCESS_KEY` into Railway Variables. Do not put it in a frontend environment variable. The command keeps an existing key unchanged. This value doubles as your Paperdesk password. Keep it in a password manager. New installations generate 86 random URL-safe characters. Earlier generated 43-character keys still work.
 
 ## 2. Railway: deploy the backend
 
@@ -42,11 +42,11 @@ Add these variables (the template is `.env.railway.example`):
 | `READER_ACCESS_KEY` | The generated private key from step 1 |
 | `OPENAI_API_KEY` | Your OpenAI API key; optional until you enable AI/voice |
 | `OPENAI_TRANSCRIPTION_MODEL` | Optional server default for voice, normally `gpt-transcribe` |
-| `VOICE_LIMIT` | `20` |
-| `AI_LIMITS` | `80,5,4` |
 | `UNPAYWALL_EMAIL` | Optional contact email for Unpaywall DOI lookups; leave unset to skip Unpaywall. Use an address you are happy to share with a third party. |
 
 Open **Settings → AI and voice** on a connected device to choose models, set a monthly tracking budget and enter your current [OpenAI credit balance](https://platform.openai.com/settings/organization/billing/overview). All devices using the same Railway backend share these settings and estimates in Neon. A Mac running its own localhost backend has separate AI settings and totals even when the library syncs. Leave the voice picker on Default to use the server variable.
+
+Change the daily Quick, Deeper, Web search and Voice allowances in **Settings → AI and voice → Daily request limits**. Select **Save daily limits** to apply them on this server without redeploying. Set a category to 0 to block it. Existing `AI_LIMITS` and `VOICE_LIMIT` values serve as initial defaults until the first save. New deployments can omit both. Today's counts stay intact and reset at midnight UTC.
 
 Paperdesk enforces daily request limits. The monthly budget only tracks spending. Check [OpenAI usage](https://platform.openai.com/usage) for actual charges. Changing to a more expensive model affects future calls, including automatic sorting. Model access depends on your OpenAI project. The OpenAI key stays on the server, and the private Paperdesk access key grants permission to change these settings and use the paid features.
 
@@ -101,37 +101,43 @@ Headers are defined in `scripts/build-vercel.mjs`, which writes `.vercel/output/
 
 Google Fonts are loaded from Google's servers (third party). They are not cached for offline use, so offline Paperdesk shows system fonts. Self-hosting means downloading the font files into `public/`; this is not done and would need the CSP font/style sources adjusted.
 
-Vercel proxies requests under the same frontend origin, so no browser CORS configuration is needed on Railway. The backend still requires the private bearer key for article extraction and paid APIs; the public health check never exposes credentials.
+Vercel proxies requests under the same frontend origin. The backend accepts a verified browser session or the private bearer key used by the local sync bridge.
 
-## 4. Open your private setup link
+## 4. Sign in
 
-Once Vercel gives you your stable production URL:
+Deploy Railway first and Vercel second. Keep the existing Neon project, branch and connection string. The backend creates the `reader_sessions` table automatically alongside your library. There is no separate account provider to configure.
+
+Open your production HTTPS address and enter **only the value** of Railway’s `READER_ACCESS_KEY`. Use that password on both devices. Keep the Neon and OpenAI credentials separate. Old setup URLs no longer sign you in. Update any installed copies of the app and close old tabs before using this version.
+
+- Sign-in needs a connection to check the session on every page load. An already open library can keep working offline until its session expires.
+- The browser gets a Secure, HttpOnly, SameSite=Strict cookie. The default session lasts up to 12 hours. **Remember this device for 30 days** keeps a persistent cookie for that period. Only a keyed digest and expiry are stored in Neon.
+- **Settings → Sync → Sign out** revokes that browser session online. It leaves offline copies in browser storage, including unsynced work. Use only trusted devices. Anyone with access to your unlocked browser profile could inspect that storage.
+- Public visitors can still see the sign-in screen, static assets and health check. This change does not hide GitHub deployment records.
+- The password also grants direct access to sync and paid APIs. Anyone with a previous setup link has the password. Rotate it if shared.
+
+### Optional localhost sync
+
+If your Mac uses localhost, run the following with your own production URL to configure the local server, then restart it. Skip this if both devices use the hosted site.
 
 ```sh
 npm run setup:hosted -- https://YOUR-FRONTEND.vercel.app
 ```
 
-Open `.reader-data/private-setup-link.txt` locally, and open the complete link in your browser. It contains your private API key in the URL fragment; Paperdesk removes it from the address immediately, verifies it with Railway, then remembers it only in that browser. Keep the link private. You can also paste the key in **Settings → Sync**. This is separate from your OpenAI key.
+### Rotate the password
 
-The setup link grants full read and write access to your shared library and usage of the paid APIs. Keep it out of chat, screenshots and public links. Sync requires a separate choice on each browser so existing local data is only uploaded when you turn it on. To connect a second browser, use **Settings → Sync → Copy private link** on the hosted site or reopen the original file. Disconnecting a browser keeps both copies and removes its saved API key. Rotate the Railway key if the link is exposed.
-
-### Rotate the private API key
-
-Do this if the setup link or the key has been seen by someone else. Articles, notes and highlights are not affected.
-
-1. Rename `.reader-data/hosted-access.env` to `.reader-data/hosted-access.old.env`. `setup:hosted` keeps an existing key, so a new one is only made when that file is absent.
-2. Run `npm run setup:hosted -- https://YOUR-FRONTEND.vercel.app`. It writes a new key and a new `.reader-data/private-setup-link.txt`.
-3. Replace `READER_ACCESS_KEY` in Railway Variables with the new key and redeploy. The old key stops working as soon as the new deployment is live.
-4. Open the new setup link in each hosted browser. Restart any local Paperdesk server using the generated file. Confirm a successful sync before removing the retired key.
+1. Rename `.reader-data/hosted-access.env` to `.reader-data/hosted-access.old.env` locally.
+2. Run `npm run setup:hosted` for a fresh key. Include the production URL as above if using localhost sync.
+3. Replace `READER_ACCESS_KEY` in Railway Variables with the new value and redeploy Railway. All previous sessions stop working against the updated backend. Keep the same Neon connection string.
+4. Sign in again on each hosted browser. Restart the local server if used. Confirm a successful sync before discarding the old password and any obsolete setup links.
 
 If the OpenAI key was exposed as well, revoke it in the OpenAI dashboard and set a new `OPENAI_API_KEY` in Railway.
 
 ## 5. Connect the Mac and phone
 
 1. On the Mac, use **Settings → Backup and storage → Export everything (JSON)** before the first merge. Keep this file outside the browser. Download raw recordings separately if needed.
-2. **If you already saved readings on localhost**, keep the original browser, hostname and port. After generating the link in step 4, restart that local Paperdesk server. It reads `.reader-data/private-setup-link.txt` and forwards sync requests to the deployed HTTPS site. The local library can keep using this address. If starting fresh on the hosted site, simply open the private setup link on your Mac.
+2. **If you already saved readings on localhost**, keep the original browser, hostname and port. After configuring localhost sync in step 4, restart that local Paperdesk server. It forwards sync requests to the deployed HTTPS site. The local library can keep using this address. If starting fresh on the hosted site, sign in on your Mac.
 3. On the Mac, go to **Settings → Sync → Turn on sync** and wait for the last successful sync time.
-4. Open the private setup link on your phone and select **Turn on sync**. Use the same browser profile on each device for future visits. A standalone home screen app may need its own setup.
+4. Sign in on your phone and select **Turn on sync**. Use the same browser profile on each device for future visits. A standalone home screen app may need its own setup.
 5. Open Paperdesk on both devices. Add a note on one and a highlight on the other. Check that both changes appear within about 20 seconds. **Sync now** requests an immediate check. The Mac can be off while your phone uses the hosted site.
 
 ### What gets shared
@@ -146,7 +152,7 @@ Verify:
 
 1. Railway `/api/health` returns `{ "ok": true, ... }`.
 2. The frontend `/api/health` returns the same JSON, not the app's HTML.
-3. `/api/ai/usage` without the private key returns 401. After opening your setup link, Settings can load usage.
+3. `/api/ai/usage` without the private key returns 401. After signing in, Settings can load usage. Confirm sign-out returns to the password screen even after refreshing.
 4. Create a personal note, refresh, and confirm it remains. Import an article and add a highlight.
 5. With the OpenAI key configured, dictate a short disposable test note and verify the text. This makes a billed request.
 6. Export a backup from the deployed app.

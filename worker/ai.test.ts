@@ -412,7 +412,7 @@ describe("who is asking", () => {
   it("passes through the real status and message", async () => {
     const hosted = { READER_ACCESS_KEY: key };
     const wrongKey = await whoIs(api("/api/ai/usage", { headers: { Authorization: "Bearer nope" } }), hosted).catch((e) => e);
-    expect(wrongKey).toMatchObject({ code: "unauthorized", status: 401, message: expect.stringMatching(/private setup link/) });
+    expect(wrongKey).toMatchObject({ code: "unauthorized", status: 401, message: expect.stringMatching(/Sign in/) });
     const notLocal = await whoIs(api("/api/ai/usage"), { LOCAL_ONLY: "true" }).catch((e) => e);
     expect(notLocal).toMatchObject({ code: "unauthorized", status: 403, message: expect.stringMatching(/localhost/) });
     const misconfigured = await whoIs(api("/api/ai/usage"), { READER_ACCESS_KEY: "short" }).catch((e) => e);

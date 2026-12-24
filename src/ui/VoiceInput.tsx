@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { DictationDraft } from "../lib/db";
 import { startRecording, saveAudioFile, transcribeDraft, voiceProblem } from "../lib/dictation";
+import { apiFetch, isLocalReader } from "../lib/workspace";
 import { toast } from "./toast";
 import { Icon } from "./icons";
 import "./composer.css";
 
-type Phase = "idle" | "starting" | "recording" | "transcribing" | "revealing";
+type Phase = "idle" | "checking" | "starting" | "recording" | "transcribing" | "revealing";
 export function useVoiceInput(noteId: string, onInsert: (text: string) => Promise<void>) {
   const [phase, setPhase] = useState<Phase>("idle");
+  const opening = useRef<AbortController | null>(null);
+  const [setup, setSetup] = useState(false);
+  const [localOnly, setLocalOnly] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState("");
   useEffect(() => {
@@ -25,6 +29,7 @@ export function useVoiceInput(noteId: string, onInsert: (text: string) => Promis
     active.current = true;
     return () => {
       active.current = false;
+      opening.current?.abort();
       if (recorder.current) {
         recorder.current.stop();
         toast("Recording stopped. It was saved in Recovery, under Saved recordings.");
@@ -49,30 +54,74 @@ export function useVoiceInput(noteId: string, onInsert: (text: string) => Promis
       else { setPreview(result.text.slice(0, 90)); setPhase("revealing"); }
     } catch (e) { fail(e); }
   }
-  async function record() {
-    if (phase !== "idle") return;
-    setError(""); setPhase("starting");
+  function cancelOpening() {
+    opening.current?.abort();
+    opening.current = null;
+    setPhase("idle");
+  }
+
+  async function record(saveOnly = false) {
+    if (phase !== "idle" || opening.current) return;
+    const controller = new AbortController();
+    opening.current = controller;
+    const { signal } = controller;
+    setError(""); setSetup(false); setLocalOnly(saveOnly);
     try {
+      if (!saveOnly) {
+        setPhase("checking");
+        // A missing key is different from a blocked mic. Preserve offline capture if the check fails.
+        const status = await apiFetch("/api/ai/usage", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+        }).then(r => r.ok ? r.json() : null).catch(() => null);
+        if (signal.aborted) return;
+        if (status?.available === false) {
+          setSetup(true); setPhase("idle");
+          return;
+        }
+      }
+      setPhase("starting");
       const control = await startRecording(noteId, {
-        onStopped: draft => { recorder.current = null; void transcribe(draft); },
+        signal,
+        onStopped: draft => {
+          recorder.current = null;
+          if (!active.current) return;
+          if (saveOnly) {
+            setStream(undefined); setPhase("idle");
+            toast("Recording saved in Recovery. You can transcribe it there later.");
+          } else void transcribe(draft);
+        },
         onError: fail,
       });
-      if (!active.current) { control.stop(); return; }
+      if (signal.aborted || !active.current) { control.stop(); return; }
       recorder.current = control;
       setStream(control.stream); setPhase("recording");
-    } catch (e) { fail(e); }
+    } catch (e) {
+      if (signal.aborted) return;
+      const name = e instanceof Error || e instanceof DOMException ? e.name : "";
+      if (name === "NotAllowedError") fail(new Error("Microphone access is blocked. Allow the microphone for this site and browser, then try again."));
+      else if (name === "NotFoundError") fail(new Error("No microphone found. Connect one or upload audio."));
+      else fail(e);
+    } finally {
+      if (opening.current === controller) opening.current = null;
+    }
   }
   const extras = <>
+    {setup && <div className="voice-setup" role="alert">
+      <strong>Transcription needs an OpenAI key.</strong>
+      <p>{isLocalReader() ? "Set OPENAI_API_KEY in .env.local and restart Paperdesk." : "Set OPENAI_API_KEY in Railway Variables and redeploy the backend."}</p>
+      <button type="button" onClick={() => void record(true)}>Record without transcription</button>
+      <a href="#/recovery">Saved recordings</a>
+    </div>}
     {error && <p className="voice-error" role="alert">{error} <a href="#/recovery">Open saved recordings</a></p>}
     <input ref={file} type="file" accept=".webm,.mp4,.m4a,.mp3,.ogg,.wav,.flac" hidden onChange={event => {
       const selected = event.target.files?.[0]; event.target.value = "";
       if (selected && phase === "idle") {
-        setPhase("transcribing"); setError("");
+        setPhase("transcribing"); setError(""); setSetup(false);
         void saveAudioFile(selected, noteId).then(transcribe).catch(fail);
       }
     }} />
   </>;
-  return { phase, stream, preview, record, stop: () => recorder.current?.stop(), upload: () => file.current?.click(), extras };
+  return { phase, stream, preview, localOnly, cancelOpening, record: () => void record(), stop: () => recorder.current?.stop(), upload: () => file.current?.click(), extras };
 }
 type Voice = ReturnType<typeof useVoiceInput>;
 
@@ -157,6 +206,7 @@ export function VoiceCard({ voice }: { voice: Voice }) {
   const { phase, stream } = voice;
   const [seconds, setSeconds] = useState(0);
   const recording = phase === "recording";
+  const stopLabel = voice.localOnly ? "Stop and save" : "Stop and transcribe";
   useEffect(() => {
     if (!recording) return;
     const start = Date.now(); setSeconds(0);
@@ -168,9 +218,10 @@ export function VoiceCard({ voice }: { voice: Voice }) {
     {phase === "revealing" ? <div className="voice-words" role="status">
       {voice.preview.split(/\s+/).slice(0, 9).map((word, i) =>
         <span key={i} style={{ animationDelay: (210 + i * 70) + "ms" }}>{word} </span>)}
-    </div> : <span role="status">{recording ? "Listening…" : phase === "starting" ? "Opening microphone…" : phase === "transcribing" ? "Transcribing…" : "Tap the mic and speak"}</span>}
+    </div> : <span role="status">{recording ? (voice.localOnly ? "Recording locally…" : "Listening…") : phase === "checking" ? "Checking transcription…" : phase === "starting" ? "Allow microphone access in your browser…" : phase === "transcribing" ? "Transcribing…" : "Tap the mic and speak"}</span>}
     {recording && <time>● {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</time>}
-    {recording ? <button type="button" onClick={voice.stop} title="Stop and transcribe"><span className="sr-only">Stop and transcribe</span><span className="voice-square" /></button>
+    {(phase === "starting" || phase === "checking") && <button type="button" onClick={voice.cancelOpening} aria-label="Cancel microphone" title="Cancel"><Icon name="x" /></button>}
+    {recording ? <button type="button" onClick={voice.stop} title={stopLabel}><span className="sr-only">{stopLabel}</span><span className="voice-square" /></button>
       : phase === "idle" && <button type="button" onClick={voice.record} title="Dictate"><Icon name="mic" /><span className="sr-only">Dictate</span></button>}
   </div>;
 }

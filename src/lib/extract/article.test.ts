@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../auth", () => ({ getAccessToken: async () => null }));
 
 import { ReaderError } from "../types";
 import { isPreviewOnly, measure, pickBetter, recall, type Candidate } from "./article";

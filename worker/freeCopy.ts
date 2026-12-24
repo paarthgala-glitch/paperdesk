@@ -2,7 +2,7 @@ import { configuredPlan, recordSpend } from "./aiAccount";
 import { buildOpenAiBody, cleanCountry, readJson, requireKey, safetyId, streamOpenAi, whoIs, type AiEnv, type AiSourceOut } from "./ai";
 import { AiHttpError } from "./aiErrors";
 import { fetchPage } from "./fetchPage";
-import { parseLimits, planFor } from "./models";
+import { planFor } from "./models";
 import { takeUsage } from "./usage";
 import { checkUrl } from "./urlCheck";
 
@@ -181,8 +181,7 @@ export async function handleFreeCopy(request: Request, env: AiEnv): Promise<Resp
   }
   const key = requireKey(env);
   const plan = await configuredPlan(env, planFor("free-copy", "quick", "auto", true));
-  const limits = parseLimits(env.AI_LIMITS);
-  await takeUsage(env, who, plan.usage, limits[plan.usage]);
+  await takeUsage(env, who, plan.usage, plan.dailyLimit);
   const body = buildOpenAiBody(
     plan,
     { task: "free-copy", prompt: freeCopyPrompt(input), context: [], history: [], model: "quick", effort: "auto", web: true, country: input.country },

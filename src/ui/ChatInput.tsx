@@ -30,10 +30,11 @@ interface Props {
   noteId?: string;
   id?: string;
   voiceEnabled?: boolean;
+  alwaysExpanded?: boolean;
 }
 
 export function ChatInput({ options, onOptions, draft, onDraft, placeholder, input, busy, stop, web,
-  toggleWeb, noteId = "", id, voiceEnabled = true }: Props) {
+  toggleWeb, noteId = "", id, voiceEnabled = true, alwaysExpanded = false }: Props) {
   const [menu, setMenu] = useState(false);
   const [focused, setFocused] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -43,7 +44,7 @@ export function ChatInput({ options, onOptions, draft, onDraft, placeholder, inp
     setFocused(true);
   });
   const speaking = voice.phase !== "idle";
-  const expanded = !!draft || focused || busy || menu || !voiceEnabled;
+  const expanded = alwaysExpanded || !!draft || focused || busy || menu || !voiceEnabled;
   const selected = textModels.find(m => m.id === options.modelId);
   const label = selected?.name ?? (web ? "Web" : options.model === "deeper" ? "Deeper" : "Quick");
   const available = efforts.filter(e => e !== "none" || selected?.allowNone !== false);
@@ -77,6 +78,7 @@ export function ChatInput({ options, onOptions, draft, onDraft, placeholder, inp
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) { setMenu(false); setFocused(false); } }}
     onKeyDown={e => {
       if (e.key !== "Escape") return;
+      if (alwaysExpanded && !menu) return;
       e.stopPropagation();
       if (menu) { setMenu(false); trigger.current?.focus(); }
       else (e.target as HTMLElement).blur();
@@ -129,7 +131,7 @@ export function ChatInput({ options, onOptions, draft, onDraft, placeholder, inp
         {!busy && voiceEnabled && <button className={draft.trim() ? "chat-tool" : "chat-round"} type="button"
           aria-label="Dictate question" title="Dictate with OpenAI · Audio stays in Recovery" onClick={voice.record}><Icon name="mic" /></button>}
         {busy ? <button type="button" aria-label="Stop" title="Stop" className="chat-round" onClick={stop}><span className="voice-square" /></button>
-          : (!!draft.trim() || !voiceEnabled) && <button type="submit" disabled={!draft.trim()} className="chat-round" aria-label="Ask" title="Ask"><Icon name="move-up" /></button>}
+          : (alwaysExpanded || !!draft.trim() || !voiceEnabled) && <button type="submit" disabled={!draft.trim()} className="chat-round" aria-label="Ask" title="Ask"><Icon name="move-up" /></button>}
       </div>
     </div>
     {voice.extras}

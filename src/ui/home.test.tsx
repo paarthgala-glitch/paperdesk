@@ -56,3 +56,76 @@ it("shows saved items and standalone notes, and remembers likes across visits", 
   await click(el.querySelector('[aria-label="Like"]'));
   expect(el.querySelector(".feed-post")).toBeNull();
 });
+
+it("opens one chat card, keeps follow-ups when minimized and saves a reply as a note", async () => {
+  vi.mocked(deps.listDocs).mockResolvedValue([makeDoc({ text: "Unselected article" })]);
+  vi.mocked(deps.listNotes).mockResolvedValue([makeNote({ text: "Private note" })]);
+  vi.mocked(deps.askAi).mockResolvedValue({ engine: "openai", modelName: "Test model", text: "An **answer**.", sources: [] });
+  const el = await render(<Home />);
+  const toggle = () => click(el.querySelector(".hc-launch"));
+  expect(el.querySelector(".hc-card")).toBeNull();
+  await toggle();
+  expect(el.querySelectorAll(".hc-card textarea")).toHaveLength(1);
+  expect(el.querySelector('[aria-label="Dictate question"]')).toBeTruthy();
+  expect(deps.askAi).not.toHaveBeenCalled();
+  await type(el.querySelector(".hc-card textarea"), "Reading tips?");
+  await submit(el.querySelector(".hc-compose"));
+  expect(deps.askAi).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Reading tips?", context: [], history: [] }), expect.any(Function));
+  expect(el.querySelector(".rp-answer b")?.textContent).toBe("answer");
+  await toggle();
+  expect(el.querySelector(".hc-card")).toBeNull();
+  await toggle();
+  await click(el.querySelector(".hc-actions button:last-child"));
+  expect(deps.saveNote).toHaveBeenCalledWith(expect.objectContaining({ title: "Reading tips?", text: "An answer." }));
+  await type(el.querySelector(".hc-card textarea"), "Why?");
+  await submit(el.querySelector(".hc-compose"));
+  expect(vi.mocked(deps.askAi).mock.calls[1][0].history).toEqual([
+    { role: "user", text: "Reading tips?" }, { role: "assistant", text: "An **answer**." },
+  ]);
+  await click(el.querySelector('[aria-label="New chat"]'));
+  expect(el.querySelector(".hc-turn")).toBeNull();
+  await click(el.querySelector('[aria-label="Recent chats"]'));
+  await click(el.querySelector(".hc-history button"));
+  expect(el.querySelectorAll(".hc-turn")).toHaveLength(2);
+});
+
+it("sends only the selected reference and honors the model, effort and web controls", async () => {
+  vi.mocked(deps.listDocs).mockResolvedValue([makeDoc({ title: "Stars", text: "A star" })]);
+  vi.mocked(deps.listNotes).mockResolvedValue([makeNote({ text: "Private note" })]);
+  vi.mocked(deps.askAi).mockResolvedValue({ engine: "openai", modelName: "Test model", text: "Answer", sources: [] });
+  const el = await render(<Home />);
+  await click(el.querySelector(".hc-launch"));
+  const select = el.querySelector<HTMLSelectElement>(".hc-context select")!;
+  await act(async () => { select.value = "doc:d1"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await click(el.querySelector(".chat-model button"));
+  await click(el.querySelectorAll(".chat-menu button")[1]);
+  await click(el.querySelector(".chat-effort"));
+  await click(el.querySelector('[aria-label="Search the web"]'));
+  await click(el.querySelector(".hc-intro button"));
+  await submit(el.querySelector(".hc-compose"));
+  expect(vi.mocked(deps.askAi).mock.calls[0][0]).toMatchObject({
+    task: "ask", model: "deeper", effort: "none", web: true, context: [{ label: "Article", title: "Stars", text: "A star" }],
+  });
+  await act(async () => { select.value = "note:n1"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await type(el.querySelector(".hc-card textarea"), "What did I write?");
+  await submit(el.querySelector(".hc-compose"));
+  expect(vi.mocked(deps.askAi).mock.calls[1][0]).toMatchObject({ task: "ask-note", context: [{ label: "Note", text: "Private note" }] });
+});
+
+it("stops a streaming reply and makes a failed question editable", async () => {
+  vi.mocked(deps.askAi).mockImplementationOnce(async ({ signal }, onText) => {
+    onText?.("Partial answer");
+    return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  }).mockRejectedValueOnce(new Error("Connection lost"));
+  const el = await render(<Home />);
+  await click(el.querySelector(".hc-launch"));
+  await type(el.querySelector(".hc-card textarea"), "Help?");
+  await submit(el.querySelector(".hc-compose"));
+  expect(el.querySelector(".rp-answer")?.textContent).toBe("Partial answer");
+  await click(el.querySelector('[aria-label="Stop"]'));
+  expect(el.querySelector(".hc-log")?.textContent).toContain("Stopped.");
+  await click(el.querySelector(".hc-answer p button"));
+  await submit(el.querySelector(".hc-compose"));
+  expect(el.querySelector(".hc-log")?.textContent).toContain("Connection lost");
+  expect(vi.mocked(deps.askAi).mock.calls[1][0].history).toEqual([]);
+});

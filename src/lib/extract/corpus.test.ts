@@ -4,7 +4,6 @@
 // (reference outputs), e.g.  READER_CORPUS=/path/to/extract-test npx vitest run src/lib/extract/corpus.test.ts
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../auth", () => ({ getAccessToken: async () => null }));
 
 import { extractArticleDetailed, parsePage, recall, runDefuddle, runReadability, type Extracted } from "./article";
 import { isBlockPage } from "./blocked";

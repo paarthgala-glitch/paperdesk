@@ -7,7 +7,7 @@ import { AiControls } from "./AiControls";
 import { Icon } from "./icons";
 import { toast } from "./toast";
 import { setAutoSync, syncNow, useSyncStatus } from "../lib/autoSync";
-import { connectApi, disconnectApi, isLocalReader, useApiKey } from "../lib/workspace";
+import { isLocalReader, signOut } from "../lib/workspace";
 import { messageFor } from "./errors";
 import { ModePicker, saveSettings, useSettings } from "./common";
 import { downloadBlob, stamp } from "./download";
@@ -76,7 +76,7 @@ function Meter({ label, c }: { label: string; c: { used: number; limit: number }
   return (
     <div className="meter">
       <div className="meter-top"><span>{label}</span><span className="mono">{c.used} / {c.limit}</span></div>
-      <div className="bar" role="progressbar" aria-label={`${label} used today`} aria-valuemin={0} aria-valuemax={c.limit} aria-valuenow={c.used}><span style={{ width: `${pct}%` }} /></div>
+      <div className="bar" role="progressbar" aria-label={`${label} used today`} aria-valuemin={0} aria-valuemax={c.limit} aria-valuenow={Math.min(c.used, c.limit)} aria-valuetext={c.used + " used, limit " + c.limit}><span style={{ width: `${pct}%` }} /></div>
     </div>
   );
 }
@@ -260,7 +260,7 @@ function CaptureHelp() {
       </ol>
       <p className="muted small">Can’t drag? <button className="linkish" type="button" onClick={() => copy(code, "Bookmarklet")}>Copy the bookmarklet</button>, add any bookmark, and paste it as the bookmark’s address. If a site won’t let Paperdesk open a window, the page is copied instead; then press Paste captured page in Paperdesk’s Capture screen.</p>
 
-      <p className="muted small">{isLocalReader() ? "This local app runs on this computer. A phone cannot open this computer’s localhost address." : "Open your private setup link on each device and enable Sync to share your library."} Use the same browser and address for your saved library, and export backups to keep a separate copy.</p>
+      <p className="muted small">{isLocalReader() ? "This local app runs on this computer. A phone cannot open this computer’s localhost address." : "Sign in on each device and enable Sync to share your library."} Use the same browser and address for your saved library, and export backups to keep a separate copy.</p>
     </Section>
   );
 }
@@ -277,43 +277,27 @@ function Devices() {
 }
 
 function SyncSettings() {
-  const key = useApiKey();
   const local = isLocalReader();
   const { enabled, busy, error, warning, last } = useSyncStatus();
-  const [value, setValue] = useState("");
-  const [connecting, setConnecting] = useState(false);
-  const [problem, setProblem] = useState("");
-  async function connect() {
-    setConnecting(true); setProblem("");
-    try { await connectApi(value); setValue(""); }
-    catch (e) { setProblem(e instanceof Error ? e.message : "Could not connect."); }
-    finally { setConnecting(false); }
+  const [leaving, setLeaving] = useState(false);
+  async function leave() {
+    setLeaving(true);
+    try { await signOut(); }
+    catch { setLeaving(false); toast("Still signed in. Check your connection and try again.", true); }
   }
-  async function copyLink() {
-    if (!key) return;
-    try {
-      await navigator.clipboard.writeText(location.origin + "/#/connect?key=" + key);
-      toast("Private link copied. Open it only on your own devices.");
-    } catch { toast("Could not copy the link. Use your original setup link.", true); }
-  }
-  return <Section id="devices" title="Sync your library" lead="Use the same articles, notes, folders, highlights and reading positions on your Mac and phone. No account needed.">
-    {local ? <p className="muted">To keep using this Mac address, generate your private setup link after deployment and restart the local server. Open the link on your phone. Turn on sync here first, then on your phone.</p> :
-      key ? <div className="set-row"><div><b>Private access enabled</b><p className="muted">Open the same link on your phone and turn on sync there. Anyone with this link can read and change your library and use paid APIs.</p></div>
-        <button className="btn" onClick={() => void copyLink()}>Copy private link</button></div> :
-      <div className="field"><label htmlFor="private-access">Private setup link or access key</label>
-        <input id="private-access" type="password" value={value} onChange={e => setValue(e.target.value)} autoComplete="off" spellCheck={false} />
-        <button className="btn primary" disabled={connecting || !value.trim()} onClick={() => void connect()}>{connecting ? "Connecting…" : "Connect"}</button></div>}
-    {(key || local || enabled) && <>
-      <div className="set-row"><div><b>Automatic sync</b>
-        <p role="status" className="muted">{!enabled ? "Off · Saved in this browser" : busy ? "Syncing…" : error ? "Waiting to retry" : last ? "Last synced " + new Date(last).toLocaleString() : "Waiting for first sync"}</p></div>
-        <button type="button" className={enabled ? "btn" : "btn primary"} onClick={() => setAutoSync(!enabled)}>{enabled ? "Turn off sync" : "Turn on sync"}</button>
-      </div>
-      <p className="muted">Turning this on merges existing items, including Trash, with your shared library in Neon. Changes sync while Paperdesk is open and when you reconnect. Backups, settings, voice recordings and version history stay on this device.</p>
-      {enabled && <button type="button" className="btn" disabled={busy} onClick={() => void syncNow()}>Sync now</button>}
-    </>}
-    {(problem || error) && <p role="alert" className="status err">{problem || error}</p>}
+  return <Section id="devices" title="Sync your library" lead="Use the same articles, notes, folders, highlights and reading positions on your Mac and phone.">
+    {local && <p className="muted">To sync from localhost, configure your deployed address with setup:hosted and restart the local server. Turn on sync here first, then sign in on your phone and turn it on there.</p>}
+    <div className="set-row"><div><b>Automatic sync</b>
+      <p role="status" className="muted">{!enabled ? "Off · Saved in this browser" : busy ? "Syncing…" : error ? "Waiting to retry" : last ? "Last synced " + new Date(last).toLocaleString() : "Waiting for first sync"}</p></div>
+      <button type="button" className={enabled ? "btn" : "btn primary"} onClick={() => setAutoSync(!enabled)}>{enabled ? "Turn off sync" : "Turn on sync"}</button>
+    </div>
+    <p className="muted">Turning this on merges existing items, including Trash, with your shared library in Neon. Changes sync while Paperdesk is open and when you reconnect. Backups, settings, voice recordings and version history stay on this device.</p>
+    {enabled && <button type="button" className="btn" disabled={busy} onClick={() => void syncNow()}>Sync now</button>}
+    {error && <p role="alert" className="status err">{error}</p>}
     {warning && <p role="status">{warning} <a href="#/recovery">Open Recovery</a></p>}
-    {key && <button className="btn ghost" onClick={() => { setAutoSync(false); disconnectApi(); }}>Disconnect this device</button>}
+    {!local && <div className="set-row"><div><b>Private library</b>
+      <p className="muted">Sign in with the same password on your other devices. Signing out closes this browser’s session. Offline copies stay in this browser.</p></div>
+      <button className="btn" disabled={leaving} onClick={() => void leave()}>{leaving ? "Signing out…" : "Sign out"}</button></div>}
     <p className="muted small">Turning off sync keeps both copies. Use <a href="#/settings?section=backup">Backup and storage</a> for a separate export.</p>
   </Section>;
 }

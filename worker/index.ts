@@ -2,7 +2,7 @@ import { handleSync } from "./librarySync";
 import { overview } from "./aiAccount";
 import { handleAi, handleAiUsage, readJson } from "./ai";
 import { AiHttpError } from "./aiErrors";
-import { checkAuthConfig, requireUser } from "./auth";
+import { browserSession, checkAuthConfig, requireUser } from "./auth";
 import { FetchError, type ServerErrorCode } from "./errors";
 import { fetchPage } from "./fetchPage";
 import { handleFreeCopy } from "./freeCopy";
@@ -70,6 +70,12 @@ export async function handleRequest(request: Request, env: Env = {}): Promise<Re
     if (pathname === "/api/health") {
       if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET, HEAD");
       return json({ ok: true, version: VERSION });
+    }
+    if (pathname === "/api/session" || pathname === "/api/logout") {
+      const logout = pathname === "/api/logout";
+      if (request.method !== "POST" && (logout || request.method !== "GET")) return methodNotAllowed(logout ? "POST" : "GET, POST");
+      const { expires, cookie } = await browserSession(request, env, logout ? "logout" : request.method === "GET" ? "check" : "login");
+      return json({ expires }, 200, cookie ? { "set-cookie": cookie } : {});
     }
     if (pathname === "/api/access") {
       if (request.method !== "GET") return methodNotAllowed("GET");

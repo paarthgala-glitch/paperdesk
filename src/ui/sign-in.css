@@ -1,0 +1,19 @@
+:root:is([data-theme="white"], [data-theme="paper"]) .ui .pd-login {
+  --accent: #bf4306;
+  --bg: #faf9f7;
+}
+.ui .pd-login {
+  background: var(--bg);
+  font: 15px/1.5 var(--ui-font);
+  grid-template-columns: minmax(0, 1fr);
+}
+.ui .pd-login .login-card { width: min(400px, 100%); padding: clamp(21px, 6vw, 36px); gap: 8px; }
+.ui .pd-login img { margin-bottom: 10px; }
+.ui .pd-login h1 { font: 600 32px/1.2 "Lora Variable", Georgia, serif; letter-spacing: -.035em; }
+.ui .pd-login form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.ui .pd-login .btn.primary { height: 44px; font-size: 16px; }
+.ui .pd-password { position: relative; }
+.ui .pd-password input { width: 100%; min-width: 0; padding-right: 66px; font-size: 16px; box-sizing: border-box; }
+.ui .pd-password button { position: absolute; top: 0; bottom: 0; right: 0; padding: 0 13px; font-size: 14px; color: var(--muted); cursor: pointer; }
+.ui .pd-remember { display: flex; align-items: center; gap: 9px; font-size: 14px; cursor: pointer; }
+.ui .pd-remember input { width: 16px; height: 16px; accent-color: var(--accent); }

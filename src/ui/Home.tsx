@@ -13,6 +13,7 @@ import { prefs } from "./prefs";
 import { toast } from "./toast";
 import { ago } from "./backup";
 import { lengthLabel, statusOf } from "./library-logic";
+import { HomeChat } from "./HomeChat";
 import { Cover } from "./Cover";
 
 type Post = { key: string; time: number; article: Doc | NewDoc } | { key: string; time: number; note: Note };
@@ -218,6 +219,7 @@ export function Home() {
         </section>}
         <WorkspaceStatus compact />
       </aside>
+      <HomeChat docs={docs} notes={notes} />
       {draft !== undefined && <Composer initial={draft} close={() => setDraft(undefined)} />}
       <dialog className="feed-preview" aria-labelledby="preview-title" ref={modal} onClose={() => setPreview(undefined)}>
         {preview && <>

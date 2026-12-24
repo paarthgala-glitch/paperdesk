@@ -3,8 +3,7 @@
 // OpenAI requests use the private workspace server; keys never enter this module.
 // Without a key the server answers "not-set-up" and the app shows that; it never makes up an answer.
 import { useEffect, useSyncExternalStore } from "react";
-import { getAccessToken } from "./auth";
-import { isLocalReader, useApiKey } from "./workspace";
+import { apiFetch, isLocalReader } from "./workspace";
 import { classify, GENRES } from "./extract/classify";
 import { DEFAULT_SETTINGS, getSettings } from "./repo";
 import { useLive } from "./useLive";
@@ -63,18 +62,6 @@ const NO_SERVER = "Couldn't reach Paperdesk's server for AI. Check your internet
 export const OFF_MESSAGE = "AI is turned off. Turn it on in Settings → AI.";
 
 const isAbort = (e: unknown) => !!e && typeof e === "object" && (e as { name?: string }).name === "AbortError";
-
-async function authHeaders(json = true): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { Accept: json ? "application/json" : "text/event-stream, application/json" };
-  let token: string | null = null;
-  try {
-    token = await getAccessToken();
-  } catch {
-    token = null;
-  }
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
 
 /** The server's JSON error as an AiError ("bad-request" and unknown codes become "server"). */
 async function errorFrom(res: Response): Promise<AiError> {
@@ -167,12 +154,11 @@ export async function readAiStream(res: Response, onText?: (soFar: string) => vo
 async function post(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await apiFetch(path, {
       method: "POST",
-      headers: { ...(await authHeaders(false)), "Content-Type": "application/json" },
+      headers: { Accept: "text/event-stream, application/json", "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal,
-      credentials: "same-origin",
     });
   } catch (e) {
     if (isAbort(e)) throw e;
@@ -247,11 +233,11 @@ const count = (v: unknown): Count => {
 };
 
 /** Re-reads today's counts and whether the server has a key. Never throws. */
-export function refreshUsage(): Promise<void> {
-  if (loading) return loading;
+export function refreshUsage(force = false): Promise<void> {
+  if (loading) return force ? loading.then(() => refreshUsage()) : loading;
   loading = (async () => {
     try {
-      const res = await fetch("/api/ai/usage", { headers: await authHeaders(), credentials: "same-origin" });
+      const res = await apiFetch("/api/ai/usage", { headers: { Accept: "application/json" } });
       const j = (await res.json()) as Record<string, unknown>;
       if (res.ok && typeof j.day === "string") {
         usage = { quick: count(j.quick), deeper: count(j.deeper), web: count(j.web), voice: j.voice ? count(j.voice) : undefined, day: j.day };
@@ -282,13 +268,9 @@ export function resetAiUsageCache(): void {
 }
 
 function useUsageStore(): void {
-  const key = useApiKey();
   useEffect(() => {
-    if (!isLocalReader() && !key) { usage = null; available = false; emit(); return; }
-    // A setup link may finish while the first unauthenticated request is in flight.
-    if (loading) void loading.then(() => refreshUsage());
-    else if (key || Date.now() - loadedAt > 30_000) void refreshUsage();
-  }, [key]);
+    if (!isLocalReader() || Date.now() - loadedAt > 30_000) void refreshUsage();
+  }, []);
 }
 
 /** Today's AI use for the meter in Settings; null until known (or when the server can't be reached). */

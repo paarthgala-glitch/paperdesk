@@ -121,7 +121,7 @@ describe("Settings", () => {
 
 describe("AI settings", () => {
   const account = (configured: boolean) => {
-    const data = { preferences: defaultPreferences, configured, month: "2026-12", defaultVoice: "GPT-Transcribe",
+    const data = { limits: { quick: 80, deeper: 5, web: 4, voice: 20 }, preferences: defaultPreferences, configured, month: "2026-12", defaultVoice: "GPT-Transcribe",
       credit: null, spend: [{ model: "gpt-6-luna", calls: 2, nanos: 125000000, unpriced: 0 }] };
     const updates: Record<string, unknown>[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -129,11 +129,38 @@ describe("AI settings", () => {
       if (!init.body) return Response.json(data);
       const body = JSON.parse(String(init.body));
       updates.push(body);
+      if ("limits" in body) {
+        Object.assign(data.limits, body.limits);
+        return Response.json(data);
+      }
       if ("creditCents" in body) return Response.json({ ...data, credit: { nanos: body.creditCents * 1e7, updated: new Date().toISOString(), unpriced: 0 } });
       return Response.json({ ...data, preferences: body });
     });
     return updates;
   };
+  it("edits the four daily limits independently of models and the monthly budget", async () => {
+    const updates = account(true);
+    const el = await render(<Settings route={parseHash("#/settings?section=ai")} />);
+    const fields = el.querySelectorAll<HTMLInputElement>(".ai-limits input");
+    expect([...fields].map(f => f.value)).toEqual(["80", "5", "4", "20"]);
+    const save = byText(el, "button", "Save daily limits") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    for (const invalid of ["", "1.2", "-3", "1001"]) {
+      await enter(fields[3], invalid);
+      expect(save.disabled).toBe(true);
+      expect(el.querySelector(".ai-limits [role=alert]")).toBeTruthy();
+    }
+    await enter(fields[3], "0");
+    await enter(fields[0], "100");
+    await click(save);
+    expect(updates).toEqual([{ limits: { quick: 100, voice: 0 } }]);
+    expect(el.textContent).toContain("Daily limits saved.");
+    expect(save.disabled).toBe(true);
+    cleanup();
+    const again = await render(<Settings route={parseHash("#/settings?section=ai")} />);
+    expect(again.querySelector<HTMLInputElement>('[aria-label="Voice daily limit"]')?.value).toBe("0");
+  });
+
   it("saves model, budget and balance changes separately", async () => {
     const updates = account(true);
     const el = await render(<Settings route={parseHash("#/settings?section=ai")} />);

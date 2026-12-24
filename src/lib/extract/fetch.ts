@@ -1,5 +1,5 @@
 // Fetching a page through the Paperdesk server (/api/fetch, contract section A).
-import { getAccessToken } from "../auth";
+import { apiFetch } from "../workspace";
 import { ReaderError, type ReaderErrorCode } from "../types";
 import { parseWebUrl } from "./url";
 
@@ -14,13 +14,9 @@ const isAbort = (e: unknown) => !!e && typeof e === "object" && (e as { name?: s
  */
 export async function fetchPage(url: string, opts: { signal?: AbortSignal } = {}): Promise<{ html: string; url: string }> {
   const target = parseWebUrl(url).href;
-  let token: string | null = null;
-  try { token = await getAccessToken(); } catch { token = null; }
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
-    res = await fetch("/api/fetch?url=" + encodeURIComponent(target), { headers, signal: opts.signal, credentials: "same-origin" });
+    res = await apiFetch("/api/fetch?url=" + encodeURIComponent(target), { headers: { Accept: "application/json" }, signal: opts.signal });
   } catch (e) {
     if (isAbort(e)) throw e;
     throw new ReaderError("no-server", NO_SERVER);

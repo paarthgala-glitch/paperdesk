@@ -59,6 +59,8 @@ export async function initializeDatabase(connection: string, legacyDir?: string)
     await sql`CREATE TABLE IF NOT EXISTS reader_items (
       collection text NOT NULL, id text NOT NULL, rev bigint UNIQUE NOT NULL CHECK (rev > 0),
       v text NOT NULL, payload text NOT NULL, checksum text NOT NULL, PRIMARY KEY (collection,id))`;
+    await sql`CREATE TABLE IF NOT EXISTS reader_sessions (
+      id text PRIMARY KEY, expires bigint NOT NULL)`;
     await sql`CREATE TABLE IF NOT EXISTS reader_usage (
       day date NOT NULL, kind text NOT NULL, used integer NOT NULL CHECK (used >= 0), PRIMARY KEY (day,kind))`;
     await sql`CREATE TABLE IF NOT EXISTS reader_ai_state (

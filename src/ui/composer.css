@@ -96,3 +96,7 @@
 @keyframes voice-word { from { opacity: 0; filter: blur(5px); transform: translateY(3px); } }
 .ui .compose-dialog .voice-card { margin: 12px auto; }
 @media (prefers-reduced-motion: reduce) { .voice-words span { animation: none; } }
+
+.voice-setup { margin: 9px 0; padding: 12px; border-radius: 12px; background: var(--chip); color: var(--ink); font: 13px/1.45 var(--ui-font); overflow-wrap: anywhere; }
+.voice-setup p { margin: 4px 0; }
+.voice-setup button, .ui .voice-setup a { display: inline-block; cursor: pointer; margin: 5px 12px 0 0; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }

@@ -143,7 +143,7 @@ describe("private device access", () => {
     const f = installFetch({});
     for (const key of [undefined, "wrong", "Bearer-not-a-key"]) {
       const res = await handleRequest(fetchApi("https://example.com/", key), cloud);
-      expect(res.status).toBe(401); expect((await body(res)).error).toMatch(/private setup link/);
+      expect(res.status).toBe(401); expect((await body(res)).error).toMatch(/Sign in/);
     }
     expect(f.calls).toHaveLength(0);
   });

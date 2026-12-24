@@ -154,7 +154,7 @@ const ERR: Record<string, string> = {
   off: "AI is switched off. You can turn it on in Settings.",
   "not-set-up": "AI isn’t set up yet: Paperdesk’s server has no OpenAI key.",
   limit: "You’ve reached today’s AI limit. It resets tomorrow.",
-  unauthorized: "Open your private Paperdesk setup link, or use the local app at localhost.",
+  unauthorized: "Sign in to Paperdesk again to use AI.",
   network: "Couldn’t reach the AI. Check your connection and try again.",
   "too-long": "This is too long for the AI. Select a shorter part and try again.",
   server: "The AI had a problem. Try again in a moment.",

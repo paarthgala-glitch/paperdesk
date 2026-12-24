@@ -60,7 +60,7 @@ export interface Who {
 export async function takeUsage(env: UsageEnv, who: Who, kind: UsageKind, limit: number, now = Date.now()): Promise<number> {
   const label = kind === "web" ? "web searches" : kind === "deeper" ? "Deeper answers" : "Quick AI answers";
   const full = () => new AiHttpError("limit", `You've used today's ${limit} ${label}. The allowance resets at midnight UTC.`);
-  if (limit <= 0) throw full();
+  if (limit <= 0) throw new AiHttpError("limit", `Daily limit for ${label} is zero. Change it in Settings → AI and voice.`);
   if (env.NEON_DATABASE_URL || env.READER_USAGE_FILE) {
     const used = env.NEON_DATABASE_URL
       ? await takeDatabaseUsage(env.NEON_DATABASE_URL, kind, limit, now)
@@ -75,7 +75,7 @@ export async function takeUsage(env: UsageEnv, who: Who, kind: UsageKind, limit:
   return row[kind];
 }
 
-export async function readUsage(env: UsageEnv, who: Who, limits: Record<UsageKind, number>, now = Date.now()): Promise<UsageReport> {
+export async function readUsage(env: UsageEnv, who: Who, limits: Record<UsageKind, number> & { voice?: number }, now = Date.now()): Promise<UsageReport> {
   if (!env.NEON_DATABASE_URL && !env.READER_USAGE_FILE && (env.REQUIRE_AUTH === "true" || env.LOCAL_ONLY === "true")) throw new AiHttpError("server", "Local AI usage storage is unavailable. Restart Paperdesk with npm start.");
   const day = utcDay(now);
   let used: Record<UsageKind, number> = { quick: 0, deeper: 0, web: 0 };
@@ -95,6 +95,6 @@ export async function readUsage(env: UsageEnv, who: Who, limits: Record<UsageKin
   }
   const report = { day } as UsageReport;
   for (const k of KINDS) report[k] = { used: used[k], limit: limits[k] };
-  report.voice = { used: voice, limit: parseVoiceLimit(env.VOICE_LIMIT) };
+  report.voice = { used: voice, limit: limits.voice ?? parseVoiceLimit(env.VOICE_LIMIT) };
   return report;
 }

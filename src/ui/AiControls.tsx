@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { textModels, textRoles, voiceModels, type AiOverview, type AiPreferences } from "../lib/aiCatalog";
-import { apiFetch, isLocalReader, useApiKey } from "../lib/workspace";
+import { limitKinds, maxDailyLimits, type LimitKind, type DailyLimits, textModels, textRoles, voiceModels, type AiOverview, type AiPreferences } from "../lib/aiCatalog";
+import { apiFetch, isLocalReader } from "../lib/workspace";
 import { refreshUsage } from "../lib/ai";
 
 const labels = { quick: "Quick", deeper: "Deeper", web: "Web search", classify: "Article sorting" };
+const limitLabels = { quick: "Quick", deeper: "Deeper", web: "Web search", voice: "Voice" };
+type LimitUpdate = { limits: Partial<DailyLimits> };
 const models = [...textModels, ...voiceModels];
 function money(nanos: number) {
   if (nanos > 0 && nanos < 100_000) return "<$0.0001";
@@ -36,14 +38,10 @@ function Spending({ data }: { data: AiOverview }) {
 }
 
 export function AiControls() {
-  const key = useApiKey();
-  if (!isLocalReader() && !key) return <p className="warn-note"><a href="#/settings?section=devices">Connect this device in Sync</a> with your private Paperdesk key to manage AI.</p>;
-  return <Account key={key ? "hosted" : "local"} />;
-}
-
-function Account() {
   const [data, setData] = useState<AiOverview>();
   const [changes, setChanges] = useState<Partial<AiPreferences>>({});
+  const [limitEdits, setLimitEdits] = useState<Partial<Record<LimitKind, string>>>({});
+  const [limitStatus, setLimitStatus] = useState<"saved" | "failed">();
   const [balance, setBalance] = useState("");
   const [budget, setBudget] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -51,10 +49,10 @@ function Account() {
   const [saved, setSaved] = useState("");
   const pending = useRef<AbortController | null>(null);
 
-  async function request(update?: AiPreferences | { creditCents: number | null }) {
+  async function request(update?: AiPreferences | LimitUpdate | { creditCents: number | null }) {
     if (pending.current) return;
     const controller = pending.current = new AbortController();
-    setBusy(true); setSaved(""); setError("");
+    setBusy(true); setSaved(""); setError(""); setLimitStatus(undefined);
     try {
       const response = await apiFetch("/api/ai/settings", {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
@@ -64,13 +62,19 @@ function Account() {
       const result: AiOverview = await response.json();
       if (!result.preferences || !Array.isArray(result.spend) || controller.signal.aborted) throw new Error();
       setData(result);
-      if (update && "creditCents" in update) {
+      if (update && "limits" in update) {
+        setLimitEdits({});
+        setLimitStatus("saved");
+        // If a usage read was already in flight, wait for it before fetching fresh counters.
+        void refreshUsage(true);
+      } else if (update && "creditCents" in update) {
         setBalance(""); setSaved("Balance updated.");
       } else if (update) {
         setChanges({}); setBudget(undefined); setSaved("Models and budget saved.");
       }
     } catch {
-      if (!controller.signal.aborted) setError(update ? "Couldn’t confirm the save. Refresh to check your settings." : "Couldn’t refresh AI settings. Check the server connection and try again.");
+      if (!controller.signal.aborted && update && "limits" in update) setLimitStatus("failed");
+      else if (!controller.signal.aborted) setError(update ? "Couldn’t confirm the save. Refresh to check your settings." : "Couldn’t refresh AI settings. Check the server connection and try again.");
     } finally {
       if (pending.current === controller) { pending.current = null; setBusy(false); }
     }
@@ -81,6 +85,15 @@ function Account() {
     window.addEventListener("focus", refresh);
     return () => { window.removeEventListener("focus", refresh); pending.current?.abort(); pending.current = null; };
   }, []);
+  const limitChanges: Partial<DailyLimits> = {};
+  let invalidLimit: LimitKind | undefined;
+  for (const kind of limitKinds) {
+    const raw = limitEdits[kind];
+    if (raw === undefined) continue;
+    const value = Number(raw);
+    if (!raw.trim() || !Number.isInteger(value) || value < 0 || value > maxDailyLimits[kind]) invalidLimit ??= kind;
+    else if (value !== data?.limits?.[kind]) limitChanges[kind] = value;
+  }
   const prefs = data && { ...data.preferences, ...changes };
   return <div className="set-row col ai-panel">
     <div className="ai-line">
@@ -129,6 +142,29 @@ function Account() {
         </details>
         <button type="submit" className="btn primary" disabled={busy || (!Object.keys(changes).length && budget === undefined)}>Save models and budget</button>
       </form>
+      {data.limits ? <form className="ai-limits" aria-label="Daily request limits" onSubmit={e => {
+        e.preventDefault();
+        if (!invalidLimit && Object.keys(limitChanges).length) void request({ limits: limitChanges });
+      }}>
+        <b>Daily request limits</b>
+        <p className="muted">Set a limit to 0 to block those requests. Saving applies to all devices on this server and keeps today’s usage.</p>
+        <fieldset className="ai-fields" disabled={busy}>
+          {limitKinds.map(kind => <label className="field" key={kind}>{limitLabels[kind]}
+            <input type="number" required min={0} max={maxDailyLimits[kind]} step={1} inputMode="numeric"
+              aria-label={limitLabels[kind] + " daily limit"} aria-invalid={invalidLimit === kind}
+              value={limitEdits[kind] ?? data.limits[kind]} onChange={e => {
+                setLimitStatus(undefined);
+                setLimitEdits({ ...limitEdits, [kind]: e.target.value });
+              }} />
+          </label>)}
+        </fieldset>
+        {invalidLimit && <p role="alert" className="warn-note">Enter a whole number from 0 to {maxDailyLimits[invalidLimit]} for {limitLabels[invalidLimit]}.</p>}
+        <div className="ai-line">
+          <button className="btn primary" type="submit" disabled={busy || !!invalidLimit || !Object.keys(limitChanges).length}>Save daily limits</button>
+          {limitStatus === "saved" && <span role="status">Daily limits saved.</span>}
+          {limitStatus === "failed" && <span role="alert" className="warn-note">Couldn’t save daily limits. Refresh and try again.</span>}
+        </div>
+      </form> : <p className="muted">Update the Paperdesk backend to edit daily limits.</p>}
     </>}
   </div>;
 }
