@@ -5,6 +5,7 @@ import { handleRequest, type Env } from "../worker/index";
 export { drainUsage } from "../worker/localUsage";
 
 export { initializeDatabase, closeDatabases } from "../worker/postgres";
+export { databaseStartupError } from "./databaseStartup";
 
 const ENV_KEYS = ["LOCAL_ONLY", "READER_SYNC_ORIGIN", "READER_USAGE_FILE", "READER_ACCESS_KEY", "ROBOTS_MODE", "OPENAI_API_KEY", "OPENAI_TRANSCRIPTION_MODEL", "VOICE_LIMIT", "UNPAYWALL_EMAIL", "AI_LIMITS"] as const;
 

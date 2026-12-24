@@ -44,8 +44,18 @@ try {
   const invalid = await start({ NEON_DATABASE_URL: 'private-invalid-value' });
   try {
     assert.notEqual(invalid.child.exitCode, null);
+    assert.match(invalid.output(), /could not initialize Neon \[configuration\]/);
     assert.doesNotMatch(invalid.output(), /private-invalid-value/);
   } finally { await invalid.stop(); }
+  const badLogin = new URL(baseEnv.NEON_DATABASE_URL);
+  badLogin.password = 'synthetic-wrong-password';
+  const denied = await start({ NEON_DATABASE_URL: badLogin.href });
+  try {
+    assert.notEqual(denied.child.exitCode, null);
+    assert.match(denied.output(), /could not initialize Neon \[connection\] \(28P01\)/);
+    assert.ok(!denied.output().includes(badLogin.password));
+    assert.ok(!denied.output().includes(badLogin.pathname.slice(1)));
+  } finally { await denied.stop(); }
   // A new installation starts with no Railway volume.
   backend = await start();
   assert.equal((await fetch(backend.url + '/api/health')).status, 200);
@@ -168,7 +178,8 @@ try {
   other.close();
   backend = await start({ RAILWAY_VOLUME_MOUNT_PATH: dir });
   assert.notEqual(backend.child.exitCode, null);
-  assert.match(backend.output(), /could not initialize Neon/);
+  assert.match(backend.output(), /could not initialize Neon \[legacy import\]/);
+  assert.ok(!backend.output().includes(dir));
   console.log('Hosted backend passed private access, PostgreSQL persistence, SQLite upgrade, concurrency and secret isolation checks.');
 } finally {
   if (backend) await backend.stop();

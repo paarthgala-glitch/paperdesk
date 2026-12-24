@@ -50,9 +50,13 @@ async function openLegacy(dir: string | undefined) {
 
 // Serialize first boot across overlapping deployments. Import the old volume
 // only when creating the library. A retry must never overwrite newer edits.
-export async function initializeDatabase(connection: string, legacyDir?: string) {
+export type StartupStage = "configuration" | "connection" | "schema" | "legacy import" | "commit";
+export async function initializeDatabase(connection: string, legacyDir?: string, onStage?: (stage: StartupStage) => void) {
+  onStage?.("configuration");
   const db = database(connection);
+  onStage?.("connection");
   await db.begin(async sql => {
+    onStage?.("schema");
     await sql`SELECT pg_advisory_xact_lock(725937811)`;
     await sql`CREATE TABLE IF NOT EXISTS reader_library (
       singleton boolean PRIMARY KEY CHECK (singleton), id text NOT NULL, head bigint NOT NULL CHECK (head >= 0))`;
@@ -67,6 +71,7 @@ export async function initializeDatabase(connection: string, legacyDir?: string)
       singleton boolean PRIMARY KEY CHECK (singleton), data jsonb NOT NULL)`;
     await sql`INSERT INTO reader_ai_state VALUES (true, '{}'::jsonb) ON CONFLICT DO NOTHING`;
     const [existing] = await sql`SELECT id, head FROM reader_library WHERE singleton`;
+    if (legacyDir) onStage?.("legacy import");
     const legacy = await openLegacy(legacyDir);
     try {
       legacy?.exec("BEGIN");
@@ -76,6 +81,7 @@ export async function initializeDatabase(connection: string, legacyDir?: string)
       if (existing) {
         const oldHead = legacy?.prepare("SELECT max(rev) AS rev FROM items").get()?.rev;
         if (Number(oldHead ?? 0) > Number(existing.head)) throw new Error("Legacy library has newer changes.");
+        onStage?.("commit");
         return;
       }
       let head = 0;
@@ -105,6 +111,7 @@ export async function initializeDatabase(connection: string, legacyDir?: string)
       }
       await sql`INSERT INTO reader_library VALUES (true, ${typeof id === "string" ? id : randomUUID()}, ${head})`;
     } finally { legacy?.close(); }
+    onStage?.("commit");
   });
 }
 

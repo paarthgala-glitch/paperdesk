@@ -13,12 +13,13 @@ process.env.NEON_DATABASE_URL = connection;
 process.env.NODE_ENV = 'production';
 process.env.LOCAL_ONLY = 'false';
 delete process.env.READER_USAGE_FILE;
-const { GET, initializeDatabase, closeDatabases } = await import('../.server/index.js');
+const { GET, initializeDatabase, closeDatabases, databaseStartupError } = await import('../.server/index.js');
+let stage = 'configuration';
 try {
-  await initializeDatabase(connection, dataDir);
-} catch {
+  await initializeDatabase(connection, dataDir, current => { stage = current; });
+} catch (error) {
   await closeDatabases().catch(() => {});
-  throw new Error('Paperdesk could not initialize Neon. Check NEON_DATABASE_URL, database permissions and any existing SQLite library on the attached volume.');
+  throw new Error(databaseStartupError(stage, error));
 }
 
 const server = createServer(async (req, res) => {
