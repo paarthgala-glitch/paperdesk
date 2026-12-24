@@ -1,6 +1,10 @@
 import { createServer } from 'node:http';
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+// A distant database can take longer than Node's short default per address, which
+// fails the whole connection with ETIMEDOUT when the other addresses are unreachable.
+setDefaultAutoSelectFamilyAttemptTimeout(2000);
 // Railway injects runtime secrets. Never load local .env files in the hosted process.
 const port = Number(process.env.PORT || 8080);
 const key = process.env.READER_ACCESS_KEY?.trim() || '';
